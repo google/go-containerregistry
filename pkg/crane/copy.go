@@ -15,12 +15,14 @@
 package crane
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/google/go-containerregistry/pkg/logs"
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"golang.org/x/sync/errgroup"
@@ -77,9 +79,12 @@ func Copy(src, dst string, opt ...Option) error {
 	if err != nil {
 		return fmt.Errorf("fetching %q: %w", src, err)
 	}
+	return pushCopy(o.ctx, pusher, dstRef, desc, o.Platform)
+}
 
-	if o.Platform == nil {
-		return pusher.Push(o.ctx, dstRef, desc)
+func pushCopy(ctx context.Context, pusher *remote.Pusher, dst name.Reference, desc *remote.Descriptor, platform *v1.Platform) error {
+	if platform == nil {
+		return pusher.Push(ctx, dst, desc)
 	}
 
 	// If platform is explicitly set, don't copy the whole index, just the appropriate image.
@@ -87,10 +92,11 @@ func Copy(src, dst string, opt ...Option) error {
 	if err != nil {
 		return err
 	}
-	return pusher.Push(o.ctx, dstRef, img)
+	return pusher.Push(ctx, dst, img)
 }
 
 // CopyRepository copies every tag from src to dst.
+// If a platform is specified, it copies the matching image from each index.
 func CopyRepository(src, dst string, opt ...Option) error {
 	o := makeOptions(opt...)
 
@@ -176,7 +182,7 @@ func CopyRepository(src, dst string, opt ...Option) error {
 				}
 
 				logs.Progress.Printf("Pushing %s", dstTag)
-				return pusher.Push(ctx, dstTag, desc)
+				return pushCopy(ctx, pusher, dstTag, desc, o.Platform)
 			})
 		}
 	}
