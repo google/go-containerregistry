@@ -329,6 +329,45 @@ func TestWithPlatform(t *testing.T) {
 		t.Errorf("Manifest(%q) != Manifest(%q): (\n\n%s\n\n!=\n\n%s\n\n)", dst, src, string(got), string(want))
 	}
 
+	t.Run("all tags", func(t *testing.T) {
+		other, err := name.NewTag(src + ":other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.WriteIndex(other, idx); err != nil {
+			t.Fatal(err)
+		}
+		indexManifest, err := idx.RawManifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			name     string
+			platform *v1.Platform
+			want     []byte
+		}{
+			{"all", nil, indexManifest},
+			{"arm", imgs[1].Platform, want},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				to := dst + "-" + tc.name
+				if err := crane.CopyRepository(src, to, crane.WithPlatform(tc.platform)); err != nil {
+					t.Fatal(err)
+				}
+				for _, tag := range []string{"latest", "other"} {
+					got, err := crane.Manifest(to + ":" + tag)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(got, tc.want) {
+						t.Errorf("Manifest(%s:%s) = %s, want %s", to, tag, got, tc.want)
+					}
+				}
+			})
+		}
+	})
+
 	arch := "real fake doors"
 
 	// Now do a fake platform, should fail
