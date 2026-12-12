@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/google/go-containerregistry/pkg/crane"
@@ -41,11 +42,16 @@ func NewCmdAppend(options *[]crane.Option) *cobra.Command {
 base image, with appended layers containing the contents of the
 provided tarballs.
 
+With --oci-empty-base, omitting --new_layer creates an image with no layers.
+
 If the base image is a Windows base image (i.e., its config.OS is "windows"),
 the contents of the tarballs will be modified to be suitable for a Windows
 container image.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !ociEmptyBase && !cmd.Flags().Changed("new_layer") {
+				return errors.New("required flag(s) \"new_layer\" not set")
+			}
 			var base v1.Image
 			var err error
 
@@ -117,6 +123,5 @@ container image.`,
 
 	appendCmd.MarkFlagsMutuallyExclusive("oci-empty-base", "base")
 	appendCmd.MarkFlagRequired("new_tag")
-	appendCmd.MarkFlagRequired("new_layer")
 	return appendCmd
 }
