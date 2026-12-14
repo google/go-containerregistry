@@ -338,8 +338,12 @@ func extractLayer(tarWriter *tar.Writer, fileMap, opaqueDirs map[string]bool, la
 		// prefers USTAR over PAX
 		header.Format = tar.FormatPAX
 
-		basename := path.Base(header.Name)
-		dirname := path.Dir(header.Name)
+		// Match names relative to the root, as Docker and containerd do, so
+		// "/etc/a" and "etc/a" are the same file. The entry keeps its own name
+		// in the output.
+		matchName := path.Clean(strings.TrimPrefix(header.Name, "/"))
+		basename := path.Base(matchName)
+		dirname := path.Dir(matchName)
 
 		// An opaque marker hides all lower-layer entries under dirname. It shares
 		// the whiteout prefix, so handle it before the generic per-file logic.
@@ -357,7 +361,7 @@ func extractLayer(tarWriter *tar.Writer, fileMap, opaqueDirs map[string]bool, la
 		// if we're checking a directory, don't filepath.Join names
 		var name string
 		if header.Typeflag == tar.TypeDir {
-			name = header.Name
+			name = matchName
 		} else {
 			name = path.Join(dirname, basename)
 		}
