@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -167,12 +168,15 @@ func TestPingHttpFallback(t *testing.T) {
 	tests := []struct {
 		reg       name.Registry
 		wantCount int64
-		err       string
+		errs      []string
 		contains  []string
 	}{{
 		reg:       mustRegistry("gcr.io"),
 		wantCount: 1,
-		err:       `Get "https://gcr.io/v2/": http: server gave HTTP response to HTTPS client`,
+		errs: []string{
+			`Get "https://gcr.io/v2/": http: server gave HTTP response to HTTPS client`,
+			`Get "https://gcr.io/v2/": EOF`, // Go 1.27+ closes CONNECT connections after replying
+		},
 	}, {
 		reg:       mustRegistry("ko.localhost"),
 		wantCount: 2,
@@ -214,7 +218,7 @@ func TestPingHttpFallback(t *testing.T) {
 		gotCount = 0
 
 		if err == nil {
-			if test.err != "" {
+			if len(test.errs) != 0 {
 				t.Error("expected err, got nil")
 			}
 			continue
@@ -225,8 +229,8 @@ func TestPingHttpFallback(t *testing.T) {
 					t.Errorf("expected err to contain %q but did not: %q", c, err)
 				}
 			}
-		} else if got, want := err.Error(), test.err; got != want {
-			t.Errorf("got %q want %q", got, want)
+		} else if got := err.Error(); !slices.Contains(test.errs, got) {
+			t.Errorf("got %q want one of %v", got, test.errs)
 		}
 	}
 }
