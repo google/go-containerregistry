@@ -33,11 +33,12 @@ type Options struct {
 	Keychain  authn.Keychain
 	Transport http.RoundTripper
 
-	auth      authn.Authenticator
-	insecure  bool
-	jobs      int
-	noclobber bool
-	ctx       context.Context
+	auth           authn.Authenticator
+	insecure       bool
+	jobs           int
+	noclobber      bool
+	omitDigestTags bool
+	ctx            context.Context
 }
 
 // GetOptions exposes the underlying []remote.Option, []name.Option, and
@@ -174,5 +175,12 @@ func WithJobs(jobs int) Option {
 func WithNoClobber(noclobber bool) Option {
 	return func(o *Options) {
 		o.noclobber = noclobber
+	}
+}
+
+// WithOmitDigestTags makes CopyRepository skip tags with the "sha256-" prefix.
+func WithOmitDigestTags(omit bool) Option {
+	return func(o *Options) {
+		o.omitDigestTags = omit
 	}
 }

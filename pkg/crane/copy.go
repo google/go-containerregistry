@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/go-containerregistry/pkg/logs"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -90,7 +91,7 @@ func Copy(src, dst string, opt ...Option) error {
 	return pusher.Push(o.ctx, dstRef, img)
 }
 
-// CopyRepository copies every tag from src to dst.
+// CopyRepository copies tags from src to dst. By default, it copies every tag.
 func CopyRepository(src, dst string, opt ...Option) error {
 	o := makeOptions(opt...)
 
@@ -150,6 +151,9 @@ func CopyRepository(src, dst string, opt ...Option) error {
 		}
 
 		for _, tag := range tags.Tags {
+			if o.omitDigestTags && strings.HasPrefix(tag, "sha256-") {
+				continue
+			}
 			tag := tag
 
 			if o.noclobber {

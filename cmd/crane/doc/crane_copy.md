@@ -9,10 +9,11 @@ crane copy SRC DST [flags]
 ### Options
 
 ```
-  -a, --all-tags     (Optional) if true, copy all tags from SRC to DST
-  -h, --help         help for copy
-  -j, --jobs int     (Optional) The maximum number of concurrent copies, defaults to GOMAXPROCS
-  -n, --no-clobber   (Optional) if true, avoid overwriting existing tags in DST
+  -a, --all-tags           (Optional) if true, copy all tags from SRC to DST
+  -h, --help               help for copy
+  -j, --jobs int           (Optional) The maximum number of concurrent copies, defaults to GOMAXPROCS
+  -n, --no-clobber         (Optional) if true, avoid overwriting existing tags in DST
+  -O, --omit-digest-tags   Skip sha256- tags when copying with --all-tags
 ```
 
 ### Options inherited from parent commands
