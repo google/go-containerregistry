@@ -164,6 +164,88 @@ func TestExtractOpaqueWhiteout(t *testing.T) {
 	}
 }
 
+// TestExtractAbsoluteNames checks that a name with a leading "/" matches the
+// same name without it, as Docker and containerd do when applying layers.
+func TestExtractAbsoluteNames(t *testing.T) {
+	mkLayer := func(names ...string) v1.Layer {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, name := range names {
+			body := []byte(name)
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write(body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		b := buf.Bytes()
+		l, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(b)), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+
+	for _, tc := range []struct {
+		name         string
+		lower, upper []string
+		want         []string
+	}{{
+		name:  "absolute whiteout of relative dir",
+		lower: []string{"configs/pkg/index.json", "other"},
+		upper: []string{"/.wh.configs"},
+		want:  []string{"other"},
+	}, {
+		name:  "absolute whiteout of relative file",
+		lower: []string{"etc/gone", "etc/kept"},
+		upper: []string{"/etc/.wh.gone"},
+		want:  []string{"etc/kept"},
+	}, {
+		name:  "relative whiteout of absolute file",
+		lower: []string{"/etc/gone", "/etc/kept"},
+		upper: []string{"etc/.wh.gone"},
+		want:  []string{"/etc/kept"},
+	}, {
+		name:  "absolute opaque marker",
+		lower: []string{"d/a", "e"},
+		upper: []string{"/d/.wh..wh..opq", "d/b"},
+		want:  []string{"d/b", "e"},
+	}, {
+		name:  "absolute file over relative file",
+		lower: []string{"etc/a"},
+		upper: []string{"/etc/a"},
+		want:  []string{"/etc/a"},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			img, err := mutate.AppendLayers(empty.Image, mkLayer(tc.lower...), mkLayer(tc.upper...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			tr := tar.NewReader(mutate.Extract(img))
+			for {
+				h, err := tr.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, h.Name)
+			}
+			if diff := cmp.Diff(tc.want, got, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
+				t.Errorf("Extract() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestExtractClosesLayerBeforeOpeningNext(t *testing.T) {
 	tokens := make(chan struct{}, 4)
 	layers := make([]v1.Layer, cap(tokens)+1)
