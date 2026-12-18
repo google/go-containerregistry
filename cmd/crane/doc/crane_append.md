@@ -8,6 +8,8 @@ This sub-command pushes an image based on an (optional)
 base image, with appended layers containing the contents of the
 provided tarballs.
 
+With --oci-empty-base, omitting --new_layer creates an image with no layers.
+
 If the base image is a Windows base image (i.e., its config.OS is "windows"),
 the contents of the tarballs will be modified to be suitable for a Windows
 container image.
