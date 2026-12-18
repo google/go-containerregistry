@@ -154,7 +154,10 @@ func (i *index) compute() error {
 			manifest.Annotations[k] = v
 		}
 	}
-	manifest.Subject = i.subject
+	// A nil subject means this mutation does not set one; keep the base's.
+	if i.subject != nil {
+		manifest.Subject = i.subject
+	}
 
 	i.manifest = manifest
 	i.computed = true
