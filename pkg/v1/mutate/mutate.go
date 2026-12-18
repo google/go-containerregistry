@@ -250,6 +250,9 @@ func CreatedAt(base v1.Image, created v1.Time) (v1.Image, error) {
 // Callers can read the filesystem contents by passing the reader to
 // tar.NewReader, or io.Copy it directly to some output.
 //
+// Extract reads each layer two times: first to find the entries that a later
+// entry in the same layer replaces, then to write the layer's entries.
+//
 // If a caller doesn't read the full contents, they should Close it to free up
 // resources used during extraction.
 func Extract(img v1.Image) io.ReadCloser {
@@ -297,6 +300,11 @@ func extractLayer(tarWriter *tar.Writer, fileMap, opaqueDirs map[string]bool, la
 	// promote to opaqueDirs after the whole layer is processed.
 	layerOpaque := map[string]bool{}
 
+	replaced, err := replacedEntries(layer)
+	if err != nil {
+		return err
+	}
+
 	layerReader, err := layer.Uncompressed()
 	if err != nil {
 		return fmt.Errorf("reading layer contents: %w", err)
@@ -304,7 +312,7 @@ func extractLayer(tarWriter *tar.Writer, fileMap, opaqueDirs map[string]bool, la
 	defer layerReader.Close()
 
 	tarReader := tar.NewReader(layerReader)
-	for {
+	for i := 0; ; i++ {
 		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -338,8 +346,11 @@ func extractLayer(tarWriter *tar.Writer, fileMap, opaqueDirs map[string]bool, la
 		// prefers USTAR over PAX
 		header.Format = tar.FormatPAX
 
-		basename := path.Base(header.Name)
-		dirname := path.Dir(header.Name)
+		// Match names as Docker does, so "/etc/a" and "etc/a" are the same file.
+		// The entry keeps its own name in the output.
+		entryName := cleanEntryName(header.Name)
+		basename := path.Base(entryName)
+		dirname := path.Dir(entryName)
 
 		// An opaque marker hides all lower-layer entries under dirname. It shares
 		// the whiteout prefix, so handle it before the generic per-file logic.
@@ -357,9 +368,14 @@ func extractLayer(tarWriter *tar.Writer, fileMap, opaqueDirs map[string]bool, la
 		// if we're checking a directory, don't filepath.Join names
 		var name string
 		if header.Typeflag == tar.TypeDir {
-			name = header.Name
+			name = entryName
 		} else {
 			name = path.Join(dirname, basename)
+		}
+
+		// a later entry in this layer replaces this one
+		if !tombstone && replaced[i] {
+			continue
 		}
 
 		if _, ok := fileMap[name]; ok && !tombstone {
@@ -405,6 +421,80 @@ func extractLayer(tarWriter *tar.Writer, fileMap, opaqueDirs map[string]bool, la
 		return fmt.Errorf("verifying layer: %w", err)
 	}
 	return nil
+}
+
+// replacedEntries returns the positions of the entries in layer that a later
+// entry in layer replaces. Within a layer, a later entry acts on an earlier
+// one as an upper layer's entry acts on a lower layer's: it replaces an entry
+// of the same name, and a non-directory also replaces the entries under it.
+// Whiteouts only act on lower layers, so they neither replace nor get replaced.
+//
+// A hard link to a replaced entry needs that entry's contents, which Extract
+// does not keep. If layer has such a link, no entry is replaced, and each name
+// keeps its first entry.
+func replacedEntries(layer v1.Layer) (map[int]bool, error) {
+	layerReader, err := layer.Uncompressed()
+	if err != nil {
+		return nil, fmt.Errorf("reading layer contents: %w", err)
+	}
+	defer layerReader.Close()
+
+	var names []string
+	var dirs []bool
+	// linked holds the positions of the entries that hard links point at.
+	var linked []int
+	last := map[string]int{}
+	tarReader := tar.NewReader(layerReader)
+	for {
+		header, err := tarReader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading tar: %w", err)
+		}
+		if header.Typeflag == tar.TypeLink {
+			if j, ok := last[cleanEntryName(header.Linkname)]; ok {
+				linked = append(linked, j)
+			}
+		}
+		name := cleanEntryName(header.Name)
+		last[name] = len(names)
+		names = append(names, name)
+		dirs = append(dirs, header.Typeflag == tar.TypeDir)
+	}
+
+	// Read to the end of the layer, as extractLayer does, so that a reader
+	// that verifies or caches the layer sees all of it.
+	if _, err := io.Copy(io.Discard, layerReader); err != nil {
+		return nil, fmt.Errorf("verifying layer: %w", err)
+	}
+
+	replaced := map[int]bool{}
+	later := map[string]bool{}
+	for i := len(names) - 1; i >= 0; i-- {
+		name := names[i]
+		if strings.HasPrefix(path.Base(name), whiteoutPrefix) {
+			continue
+		}
+		if _, ok := later[name]; ok || inWhiteoutDir(later, name) {
+			replaced[i] = true
+		}
+		later[name] = later[name] || !dirs[i]
+	}
+	for _, j := range linked {
+		if replaced[j] {
+			return nil, nil
+		}
+	}
+	return replaced, nil
+}
+
+// cleanEntryName returns the name that Docker gives a layer entry: clean and
+// relative to the root, so "/etc/a", "./etc/a" and "etc/a" are all "etc/a",
+// and "/" is ".".
+func cleanEntryName(name string) string {
+	return path.Clean(strings.TrimPrefix(path.Clean(name), "/"))
 }
 
 func inOpaqueDir(opaqueDirs map[string]bool, file string) bool {

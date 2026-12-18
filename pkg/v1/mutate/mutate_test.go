@@ -32,6 +32,7 @@ import (
 	"github.com/google/go-containerregistry/internal/verify"
 	"github.com/google/go-containerregistry/pkg/compression"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/cache"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/match"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
@@ -910,6 +911,186 @@ func TestExtractRejectsUnsafeArchivePaths(t *testing.T) {
 				t.Errorf("Extract error = %v, want nil", err)
 			}
 		})
+	}
+}
+
+// layerFromEntries builds a layer from entries written as "name=body" for a
+// regular file, "name@target" for a hard link and "name/" for a directory, in
+// the given order.
+func layerFromEntries(t *testing.T, entries ...string) v1.Layer {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		hdr := &tar.Header{Name: e, Typeflag: tar.TypeDir, Mode: 0o755}
+		name, body, ok := strings.Cut(e, "=")
+		if ok {
+			hdr = &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(body))}
+		} else if link, target, isLink := strings.Cut(e, "@"); isLink {
+			hdr = &tar.Header{Name: link, Typeflag: tar.TypeLink, Linkname: target, Mode: 0o644}
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("WriteHeader: %v", err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar Close: %v", err)
+	}
+	b := buf.Bytes()
+	l, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(b)), nil
+	})
+	if err != nil {
+		t.Fatalf("LayerFromOpener: %v", err)
+	}
+	return l
+}
+
+// extractEntries extracts the image made of a lower and an upper layer, and
+// returns its entries in the form layerFromEntries reads.
+func extractEntries(t *testing.T, lower, upper []string) []string {
+	t.Helper()
+	img, err := mutate.AppendLayers(empty.Image, layerFromEntries(t, lower...), layerFromEntries(t, upper...))
+	if err != nil {
+		t.Fatalf("AppendLayers: %v", err)
+	}
+	var got []string
+	tr := tar.NewReader(mutate.Extract(img))
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("reading extracted tar: %v", err)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			got = append(got, hdr.Name+"/")
+			continue
+		case tar.TypeLink:
+			got = append(got, hdr.Name+"@"+hdr.Linkname)
+			continue
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("reading body of %s: %v", hdr.Name, err)
+		}
+		got = append(got, hdr.Name+"="+string(body))
+	}
+	return got
+}
+
+// TestExtractAbsoluteNames checks that Extract reads a name with a leading "/"
+// as the same file as the name without it, as Docker does when it applies a
+// layer. Each entry keeps its own name in the output.
+func TestExtractAbsoluteNames(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		lower, upper []string
+		want         []string
+	}{
+		{
+			name:  "absolute name over relative name",
+			lower: []string{"etc/a=lower"},
+			upper: []string{"/etc/a=upper"},
+			want:  []string{"/etc/a=upper"},
+		},
+		{
+			name:  "relative name over absolute name",
+			lower: []string{"/etc/a=lower"},
+			upper: []string{"etc/a=upper"},
+			want:  []string{"etc/a=upper"},
+		},
+		{
+			name:  "absolute whiteout",
+			lower: []string{"etc/a=lower", "etc/gone=lower"},
+			upper: []string{"/etc/.wh.gone="},
+			want:  []string{"etc/a=lower"},
+		},
+		{
+			name:  "absolute opaque marker",
+			lower: []string{"etc/d/x=lower", "etc/e=lower"},
+			upper: []string{"/etc/d/.wh..wh..opq=", "etc/d/y=upper"},
+			want:  []string{"etc/d/y=upper", "etc/e=lower"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractEntries(t, tc.lower, tc.upper)
+			if diff := cmp.Diff(tc.want, got, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
+				t.Errorf("Extract() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestExtractLaterEntryReplacesEarlier checks that a later entry in a layer
+// replaces an earlier entry of the same name in that layer, as Docker does
+// when it applies a layer.
+func TestExtractLaterEntryReplacesEarlier(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		lower, upper []string
+		want         []string
+	}{
+		{
+			name:  "same name twice",
+			lower: []string{"etc/a=lower"},
+			upper: []string{"etc/a=first", "etc/a=second"},
+			want:  []string{"etc/a=second"},
+		},
+		{
+			name:  "directory then file",
+			lower: []string{"etc/b=lower"},
+			upper: []string{"etc/a/", "etc/a/x=upper", "etc/a=file"},
+			want:  []string{"etc/a=file", "etc/b=lower"},
+		},
+		{
+			// Extract cannot write the contents of the replaced etc/a under
+			// etc/b, so each name in this layer keeps its first entry.
+			name:  "hard link to a replaced entry",
+			lower: []string{"etc/c=lower"},
+			upper: []string{"etc/a=first", "etc/b@etc/a", "etc/a=second"},
+			want:  []string{"etc/a=first", "etc/b@etc/a", "etc/c=lower"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractEntries(t, tc.lower, tc.upper)
+			if diff := cmp.Diff(tc.want, got, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
+				t.Errorf("Extract() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestExtractCachesWholeLayer checks that each read of a layer in Extract
+// reaches the end of the layer, so that a filesystem cache keeps all of it.
+func TestExtractCachesWholeLayer(t *testing.T) {
+	// Some tar tools pad an archive after its end-of-archive marker, and
+	// tar.Reader stops before the padding.
+	tarBytes := append(makeTarBytes(t, "app/hello.txt", "hello world"), make([]byte, 1024)...)
+	diffID, _, err := v1.SHA256(bytes.NewReader(tarBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cache.NewFilesystemCache(t.TempDir())
+	if _, err := io.Copy(io.Discard, mutate.Extract(cache.Image(imageFromTarBytes(t, tarBytes), c))); err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+
+	l, err := c.Get(diffID)
+	if err != nil {
+		t.Fatalf("cache.Get: %v", err)
+	}
+	got, err := l.DiffID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != diffID {
+		t.Errorf("cached layer DiffID = %s, want %s", got, diffID)
 	}
 }
 
