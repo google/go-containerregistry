@@ -39,6 +39,7 @@ type layer struct {
 	uncompressedopener Opener
 	compression        compression.Compression
 	compressionLevel   int
+	gzip               compression.Codec
 	annotations        map[string]string
 	mediaType          types.MediaType
 }
@@ -116,6 +117,13 @@ func WithCompression(comp compression.Compression) LayerOption {
 func WithCompressionLevel(level int) LayerOption {
 	return func(l *layer) {
 		l.compressionLevel = level
+	}
+}
+
+// WithGzip replaces compress/gzip for compressing and decompressing the layer.
+func WithGzip(c compression.Codec) LayerOption {
+	return func(l *layer) {
+		l.gzip = c
 	}
 }
 
@@ -207,7 +215,7 @@ func LayerFromOpener(opener Opener, opts ...LayerOption) (v1.Layer, error) {
 			if err != nil {
 				return nil, err
 			}
-			return ggzip.UnzipReadCloser(urc)
+			return ggzip.UnzipReadCloser(urc, layer.gzip)
 		}
 	case compression.ZStd:
 		layer.compressedopener = opener
@@ -230,7 +238,7 @@ func LayerFromOpener(opener Opener, opts ...LayerOption) (v1.Layer, error) {
 				return zstd.ReadCloserLevel(crc, layer.compressionLevel), nil
 			}
 
-			return ggzip.ReadCloserLevel(crc, layer.compressionLevel), nil
+			return ggzip.ReadCloserLevel(crc, layer.compressionLevel, layer.gzip), nil
 		}
 	}
 

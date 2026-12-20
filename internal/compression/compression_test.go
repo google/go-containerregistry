@@ -22,6 +22,7 @@ import (
 	"github.com/google/go-containerregistry/internal/and"
 	"github.com/google/go-containerregistry/internal/gzip"
 	"github.com/google/go-containerregistry/internal/zstd"
+	"github.com/google/go-containerregistry/pkg/compression"
 )
 
 type Compressor = func(rc io.ReadCloser) io.ReadCloser
@@ -61,7 +62,11 @@ func testPeekCompression(t *testing.T,
 }
 
 func TestPeekCompression(t *testing.T) {
-	testPeekCompression(t, "gzip", gzip.ReadCloser, gzip.UnzipReadCloser)
+	gzipCompress := func(rc io.ReadCloser) io.ReadCloser { return gzip.ReadCloser(rc, compression.Codec{}) }
+	gzipDecompress := func(rc io.ReadCloser) (io.ReadCloser, error) {
+		return gzip.UnzipReadCloser(rc, compression.Codec{})
+	}
+	testPeekCompression(t, "gzip", gzipCompress, gzipDecompress)
 	testPeekCompression(t, "zstd", zstd.ReadCloser, zstd.UnzipReadCloser)
 
 	nopCompress := func(rc io.ReadCloser) io.ReadCloser { return rc }

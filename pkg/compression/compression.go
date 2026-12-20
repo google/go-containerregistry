@@ -15,6 +15,16 @@
 // Package compression abstracts over gzip and zstd.
 package compression
 
+import "io"
+
+// Codec replaces the library behind a compression algorithm, e.g. pgzip for
+// gzip. Nil fields fall back to the default library, compress/gzip for gzip.
+// Compressed output, and with it the layer digest, depends on the codec.
+type Codec struct {
+	NewReader      func(r io.Reader) (io.ReadCloser, error)
+	NewWriterLevel func(w io.Writer, level int) (io.WriteCloser, error)
+}
+
 // Compression is an enumeration of the supported compression algorithms
 type Compression string
 

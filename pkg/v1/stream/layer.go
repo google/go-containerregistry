@@ -26,6 +26,8 @@ import (
 	"os"
 	"sync"
 
+	ggzip "github.com/google/go-containerregistry/internal/gzip"
+	"github.com/google/go-containerregistry/pkg/compression"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 )
@@ -45,6 +47,7 @@ type Layer struct {
 	blob        io.ReadCloser
 	consumed    bool
 	compression int
+	gzip        compression.Codec
 
 	mu             sync.Mutex
 	digest, diffID *v1.Hash
@@ -61,6 +64,13 @@ type LayerOption func(*Layer)
 func WithCompressionLevel(level int) LayerOption {
 	return func(l *Layer) {
 		l.compression = level
+	}
+}
+
+// WithGzip replaces compress/gzip for compressing the layer.
+func WithGzip(c compression.Codec) LayerOption {
+	return func(l *Layer) {
+		l.gzip = c
 	}
 }
 
@@ -183,7 +193,7 @@ func newCompressedReader(l *Layer) (*compressedReader, error) {
 	// Buffer the output of the gzip writer so we don't have to wait on pr to keep writing.
 	// 64K ought to be small enough for anybody.
 	bw := bufio.NewWriterSize(mw, 2<<16)
-	zw, err := gzip.NewWriterLevel(bw, l.compression)
+	zw, err := ggzip.NewWriterLevel(bw, l.compression, l.gzip)
 	if err != nil {
 		return nil, err
 	}

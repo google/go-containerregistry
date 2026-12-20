@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-containerregistry/internal/redact"
 	"github.com/google/go-containerregistry/internal/verify"
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/compression"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
@@ -46,6 +47,7 @@ type fetcher struct {
 	target  resource
 	client  *http.Client
 	limiter *pullLimiter
+	gzip    compression.Codec
 }
 
 func makeFetcher(ctx context.Context, target resource, o *options) (*fetcher, error) {
@@ -78,6 +80,7 @@ func makeFetcher(ctx context.Context, target resource, o *options) (*fetcher, er
 			CheckRedirect: checkRedirectSSRF,
 		},
 		limiter: o.limiter,
+		gzip:    o.gzip,
 	}, nil
 }
 

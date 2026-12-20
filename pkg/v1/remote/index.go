@@ -134,11 +134,11 @@ func (r *remoteIndex) Layer(h v1.Hash) (v1.Layer, error) {
 	}
 	for _, childDesc := range index.Manifests {
 		if h == childDesc.Digest {
-			l, err := partial.CompressedToLayer(&remoteLayer{
+			l, err := partial.CompressedToLayerWithOptions(&remoteLayer{
 				fetcher: r.fetcher,
 				ctx:     r.ctx,
 				digest:  h,
-			})
+			}, partial.WithGzip(r.fetcher.gzip))
 			if err != nil {
 				return nil, err
 			}

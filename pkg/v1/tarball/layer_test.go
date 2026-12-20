@@ -202,6 +202,39 @@ func TestWithMediaType(t *testing.T) {
 	}
 }
 
+func TestWithGzip(t *testing.T) {
+	setupFixtures(t)
+	defer teardownFixtures(t)
+
+	var readers, writers int
+	codec := compression.Codec{
+		NewReader: func(r io.Reader) (io.ReadCloser, error) {
+			readers++
+			return gzip.NewReader(r)
+		},
+		NewWriterLevel: func(w io.Writer, level int) (io.WriteCloser, error) {
+			writers++
+			if level != gzip.BestCompression {
+				t.Errorf("level = %d, want %d", level, gzip.BestCompression)
+			}
+			return gzip.NewWriterLevel(w, level)
+		},
+	}
+
+	for _, path := range []string{"testdata/content.tar", "gzip_content.tgz"} {
+		l, err := LayerFromFile(path, WithGzip(codec), WithCompressionLevel(gzip.BestCompression))
+		if err != nil {
+			t.Fatalf("LayerFromFile(%s): %v", path, err)
+		}
+		if err := validate.Layer(l); err != nil {
+			t.Errorf("validate.Layer(%s): %v", path, err)
+		}
+	}
+	if readers == 0 || writers == 0 {
+		t.Errorf("codec unused: readers = %d, writers = %d", readers, writers)
+	}
+}
+
 func TestLayerFromReader(t *testing.T) {
 	setupFixtures(t)
 	defer teardownFixtures(t)

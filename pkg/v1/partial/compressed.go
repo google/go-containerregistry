@@ -45,6 +45,29 @@ type CompressedLayer interface {
 // compressedLayerExtender implements v1.Image using the compressed base properties.
 type compressedLayerExtender struct {
 	CompressedLayer
+	gzip comp.Codec
+}
+
+// Option configures the layers and images built by the *WithOptions functions.
+type Option func(*options)
+
+type options struct {
+	gzip comp.Codec
+}
+
+// WithGzip replaces compress/gzip for compressing and decompressing layers.
+func WithGzip(c comp.Codec) Option {
+	return func(o *options) {
+		o.gzip = c
+	}
+}
+
+func makeOptions(opts []Option) options {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
 }
 
 // Uncompressed implements v1.Layer
@@ -69,7 +92,7 @@ func (cle *compressedLayerExtender) Uncompressed() (io.ReadCloser, error) {
 
 	switch cp {
 	case comp.GZip:
-		return gzip.UnzipReadCloser(prc)
+		return gzip.UnzipReadCloser(prc, cle.gzip)
 	case comp.ZStd:
 		return zstd.UnzipReadCloser(prc)
 	default:
@@ -95,7 +118,12 @@ func (cle *compressedLayerExtender) DiffID() (v1.Hash, error) {
 
 // CompressedToLayer fills in the missing methods from a CompressedLayer so that it implements v1.Layer
 func CompressedToLayer(ul CompressedLayer) (v1.Layer, error) {
-	return &compressedLayerExtender{ul}, nil
+	return CompressedToLayerWithOptions(ul)
+}
+
+// CompressedToLayerWithOptions is CompressedToLayer with options.
+func CompressedToLayerWithOptions(ul CompressedLayer, opts ...Option) (v1.Layer, error) {
+	return &compressedLayerExtender{ul, makeOptions(opts).gzip}, nil
 }
 
 // CompressedImageCore represents the base minimum interface a natively
@@ -115,6 +143,7 @@ type CompressedImageCore interface {
 // appropriate methods computed from the minimal core.
 type compressedImageExtender struct {
 	CompressedImageCore
+	gzip comp.Codec
 }
 
 // Assert that our extender type completes the v1.Image interface
@@ -153,7 +182,7 @@ func (i *compressedImageExtender) LayerByDigest(h v1.Hash) (v1.Layer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return CompressedToLayer(cl)
+	return CompressedToLayerWithOptions(cl, WithGzip(i.gzip))
 }
 
 // LayerByDiffID implements v1.Image
@@ -182,7 +211,13 @@ func (i *compressedImageExtender) Size() (int64, error) {
 
 // CompressedToImage fills in the missing methods from a CompressedImageCore so that it implements v1.Image
 func CompressedToImage(cic CompressedImageCore) (v1.Image, error) {
+	return CompressedToImageWithOptions(cic)
+}
+
+// CompressedToImageWithOptions is CompressedToImage with options.
+func CompressedToImageWithOptions(cic CompressedImageCore, opts ...Option) (v1.Image, error) {
 	return &compressedImageExtender{
 		CompressedImageCore: cic,
+		gzip:                makeOptions(opts).gzip,
 	}, nil
 }

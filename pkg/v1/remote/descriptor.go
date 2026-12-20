@@ -124,7 +124,7 @@ func (d *Descriptor) Image() (v1.Image, error) {
 
 	// Wrap the v1.Layers returned by this v1.Image in a hint for downstream
 	// remote.Write calls to facilitate cross-repo "mounting".
-	imgCore, err := partial.CompressedToImage(d.remoteImage())
+	imgCore, err := partial.CompressedToImageWithOptions(d.remoteImage(), partial.WithGzip(d.fetcher.gzip))
 	if err != nil {
 		return nil, err
 	}

@@ -20,13 +20,15 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/google/go-containerregistry/pkg/compression"
 )
 
 func TestReader(t *testing.T) {
 	want := "This is the input string."
 	buf := bytes.NewBufferString(want)
-	zipped := ReadCloser(io.NopCloser(buf))
-	unzipped, err := UnzipReadCloser(zipped)
+	zipped := ReadCloser(io.NopCloser(buf), compression.Codec{})
+	unzipped, err := UnzipReadCloser(zipped, compression.Codec{})
 	if err != nil {
 		t.Error("UnzipReadCloser() =", err)
 	}
@@ -82,16 +84,16 @@ func TestReadErrors(t *testing.T) {
 	}
 
 	frc := io.NopCloser(fr)
-	if _, err := UnzipReadCloser(frc); err != errRead {
+	if _, err := UnzipReadCloser(frc, compression.Codec{}); err != errRead {
 		t.Error("UnzipReadCloser: expected errRead, got", err)
 	}
 
-	zr := ReadCloser(io.NopCloser(fr))
+	zr := ReadCloser(io.NopCloser(fr), compression.Codec{})
 	if _, err := zr.Read(nil); err != errRead {
 		t.Error("ReadCloser: expected errRead, got", err)
 	}
 
-	zr = ReadCloserLevel(io.NopCloser(strings.NewReader("zip me")), -10)
+	zr = ReadCloserLevel(io.NopCloser(strings.NewReader("zip me")), -10, compression.Codec{})
 	if _, err := zr.Read(nil); err == nil {
 		t.Error("Expected invalid level error, got:", err)
 	}
