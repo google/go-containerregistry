@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/go-containerregistry/internal/retry"
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/compression"
 	"github.com/google/go-containerregistry/pkg/logs"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
@@ -47,6 +48,7 @@ type options struct {
 	retryStatusCodes               []int
 	limiter                        *pullLimiter
 	referrersTagFallback           bool
+	gzip                           compression.Codec
 
 	// Only these options can overwrite Reuse()d options.
 	platform v1.Platform
@@ -346,6 +348,14 @@ func WithRetryStatusCodes(codes ...int) Option {
 func WithReferrersTagFallback(enabled bool) Option {
 	return func(o *options) error {
 		o.referrersTagFallback = enabled
+		return nil
+	}
+}
+
+// WithGzip replaces compress/gzip for decompressing pulled layers.
+func WithGzip(c compression.Codec) Option {
+	return func(o *options) error {
+		o.gzip = c
 		return nil
 	}
 }

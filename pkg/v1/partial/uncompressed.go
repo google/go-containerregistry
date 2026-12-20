@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/google/go-containerregistry/internal/gzip"
+	"github.com/google/go-containerregistry/pkg/compression"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 )
@@ -46,6 +47,7 @@ type uncompressedLayerExtender struct {
 	size          int64
 	hashSizeError error
 	once          sync.Once
+	gzip          compression.Codec
 }
 
 // Compressed implements v1.Layer
@@ -54,7 +56,7 @@ func (ule *uncompressedLayerExtender) Compressed() (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gzip.ReadCloser(u), nil
+	return gzip.ReadCloser(u, ule.gzip), nil
 }
 
 // Digest implements v1.Layer
@@ -83,7 +85,12 @@ func (ule *uncompressedLayerExtender) calcSizeHash() {
 
 // UncompressedToLayer fills in the missing methods from an UncompressedLayer so that it implements v1.Layer
 func UncompressedToLayer(ul UncompressedLayer) (v1.Layer, error) {
-	return &uncompressedLayerExtender{UncompressedLayer: ul}, nil
+	return UncompressedToLayerWithOptions(ul)
+}
+
+// UncompressedToLayerWithOptions is UncompressedToLayer with options.
+func UncompressedToLayerWithOptions(ul UncompressedLayer, opts ...Option) (v1.Layer, error) {
+	return &uncompressedLayerExtender{UncompressedLayer: ul, gzip: makeOptions(opts).gzip}, nil
 }
 
 // UncompressedImageCore represents the bare minimum interface a natively

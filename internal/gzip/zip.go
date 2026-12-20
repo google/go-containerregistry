@@ -22,6 +22,7 @@ import (
 	"io"
 
 	"github.com/google/go-containerregistry/internal/and"
+	"github.com/google/go-containerregistry/pkg/compression"
 )
 
 // MagicHeader is the start of gzip files.
@@ -30,15 +31,15 @@ var MagicHeader = []byte{'\x1f', '\x8b'}
 // ReadCloser reads uncompressed input data from the io.ReadCloser and
 // returns an io.ReadCloser from which compressed data may be read.
 // This uses gzip.BestSpeed for the compression level.
-func ReadCloser(r io.ReadCloser) io.ReadCloser {
-	return ReadCloserLevel(r, gzip.BestSpeed)
+func ReadCloser(r io.ReadCloser, c compression.Codec) io.ReadCloser {
+	return ReadCloserLevel(r, gzip.BestSpeed, c)
 }
 
 // ReadCloserLevel reads uncompressed input data from the io.ReadCloser and
 // returns an io.ReadCloser from which compressed data may be read.
 // Refer to compress/gzip for the level:
 // https://golang.org/pkg/compress/gzip/#pkg-constants
-func ReadCloserLevel(r io.ReadCloser, level int) io.ReadCloser {
+func ReadCloserLevel(r io.ReadCloser, level int, c compression.Codec) io.ReadCloser {
 	pr, pw := io.Pipe()
 
 	// For highly compressible layers, gzip.Writer will output a very small
@@ -57,7 +58,7 @@ func ReadCloserLevel(r io.ReadCloser, level int) io.ReadCloser {
 		// limitedReadCloser wrappers around r).
 		defer r.Close()
 
-		gw, err := gzip.NewWriterLevel(bw, level)
+		gw, err := NewWriterLevel(bw, level, c)
 		if err != nil {
 			return pw.CloseWithError(err)
 		}
@@ -84,8 +85,14 @@ func ReadCloserLevel(r io.ReadCloser, level int) io.ReadCloser {
 
 // UnzipReadCloser reads compressed input data from the io.ReadCloser and
 // returns an io.ReadCloser from which uncompressed data may be read.
-func UnzipReadCloser(r io.ReadCloser) (io.ReadCloser, error) {
-	gr, err := gzip.NewReader(r)
+func UnzipReadCloser(r io.ReadCloser, c compression.Codec) (io.ReadCloser, error) {
+	var gr io.ReadCloser
+	var err error
+	if c.NewReader != nil {
+		gr, err = c.NewReader(r)
+	} else {
+		gr, err = gzip.NewReader(r)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -96,10 +103,21 @@ func UnzipReadCloser(r io.ReadCloser) (io.ReadCloser, error) {
 			// error as the read.  We don't want this to interfere with
 			// us closing the main ReadCloser, since this could leave
 			// an open file descriptor (fails on Windows).
+			// r closes first: a read-ahead codec like pgzip blocks in
+			// Close until its pending read of r returns.
+			err := r.Close()
 			gr.Close()
-			return r.Close()
+			return err
 		},
 	}, nil
+}
+
+// NewWriterLevel creates a gzip writer from c, or from compress/gzip.
+func NewWriterLevel(w io.Writer, level int, c compression.Codec) (io.WriteCloser, error) {
+	if c.NewWriterLevel != nil {
+		return c.NewWriterLevel(w, level)
+	}
+	return gzip.NewWriterLevel(w, level)
 }
 
 // Is detects whether the input stream is compressed.

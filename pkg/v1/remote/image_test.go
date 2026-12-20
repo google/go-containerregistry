@@ -16,6 +16,7 @@ package remote
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/compression"
 	"github.com/google/go-containerregistry/pkg/logs"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -770,5 +772,39 @@ func TestData(t *testing.T) {
 	}
 	if err := validate.Image(rmt); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestImageWithGzip(t *testing.T) {
+	s := httptest.NewServer(registry.New())
+	defer s.Close()
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := name.NewTag(u.Host + "/foo/bar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(tag, randomImage(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	readers := 0
+	codec := compression.Codec{
+		NewReader: func(r io.Reader) (io.ReadCloser, error) {
+			readers++
+			return gzip.NewReader(r)
+		},
+	}
+	img, err := Image(tag, WithGzip(codec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validate.Image(img); err != nil {
+		t.Fatal(err)
+	}
+	if readers == 0 {
+		t.Error("codec unused")
 	}
 }

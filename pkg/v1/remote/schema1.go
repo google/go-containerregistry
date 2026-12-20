@@ -91,11 +91,11 @@ func (s *schema1) RawManifest() ([]byte, error) {
 }
 
 func (s *schema1) LayerByDigest(h v1.Hash) (v1.Layer, error) {
-	l, err := partial.CompressedToLayer(&remoteLayer{
+	l, err := partial.CompressedToLayerWithOptions(&remoteLayer{
 		fetcher: s.fetcher,
 		ctx:     s.ctx,
 		digest:  h,
-	})
+	}, partial.WithGzip(s.fetcher.gzip))
 	if err != nil {
 		return nil, err
 	}

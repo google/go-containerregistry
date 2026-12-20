@@ -117,11 +117,11 @@ func (p *Puller) Layer(ctx context.Context, ref name.Digest) (v1.Layer, error) {
 	if err != nil {
 		return nil, err
 	}
-	l, err := partial.CompressedToLayer(&remoteLayer{
+	l, err := partial.CompressedToLayerWithOptions(&remoteLayer{
 		fetcher: *f,
 		ctx:     ctx,
 		digest:  h,
-	})
+	}, partial.WithGzip(f.gzip))
 	if err != nil {
 		return nil, err
 	}
