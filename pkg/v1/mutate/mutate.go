@@ -483,32 +483,18 @@ func Time(img v1.Image, t time.Time, opts ...tarball.LayerOption) (v1.Image, err
 		return nil, fmt.Errorf("getting original config file: %w", err)
 	}
 
-	addendums := make([]Addendum, max(len(ocf.History), len(layers)))
-	var historyIdx, addendumIdx int
-	for layerIdx := 0; layerIdx < len(layers); addendumIdx, layerIdx = addendumIdx+1, layerIdx+1 {
-		newLayer := layerTime(layers[layerIdx], t, opts...)
-
-		// try to search for the history entry that corresponds to this layer
-		for ; historyIdx < len(ocf.History); historyIdx++ {
-			addendums[addendumIdx].History = ocf.History[historyIdx]
-			// if it's an EmptyLayer, do not set the Layer and have the Addendum with just the History
-			// and move on to the next History entry
-			if ocf.History[historyIdx].EmptyLayer {
-				addendumIdx++
-				continue
-			}
-			// otherwise, we can exit from the cycle
-			historyIdx++
-			break
+	addendums := make([]Addendum, 0, max(len(ocf.History), len(layers)))
+	var layerIdx int
+	for _, h := range ocf.History {
+		add := Addendum{History: h}
+		if !h.EmptyLayer && layerIdx < len(layers) {
+			add.Layer = layerTime(layers[layerIdx], t, opts...)
+			layerIdx++
 		}
-		if addendumIdx < len(addendums) {
-			addendums[addendumIdx].Layer = newLayer
-		}
+		addendums = append(addendums, add)
 	}
-
-	// add all leftover History entries
-	for ; historyIdx < len(ocf.History); historyIdx, addendumIdx = historyIdx+1, addendumIdx+1 {
-		addendums[addendumIdx].History = ocf.History[historyIdx]
+	for ; layerIdx < len(layers); layerIdx++ {
+		addendums = append(addendums, Addendum{Layer: layerTime(layers[layerIdx], t, opts...)})
 	}
 
 	newImage, err = Append(newImage, addendums...)
@@ -534,9 +520,6 @@ func Time(img v1.Image, t time.Time, opts ...tarball.LayerOption) (v1.Image, err
 
 	for i, h := range cfg.History {
 		h.Created = v1.Time{Time: t}
-		h.CreatedBy = ocf.History[i].CreatedBy
-		h.Comment = ocf.History[i].Comment
-		h.EmptyLayer = ocf.History[i].EmptyLayer
 		// Explicitly ignore Author field; which hinders reproducibility
 		h.Author = ""
 		cfg.History[i] = h

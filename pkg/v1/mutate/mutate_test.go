@@ -1576,3 +1576,59 @@ func TestCanonicalLayerOptions(t *testing.T) {
 		t.Errorf("blob magic = %x, want zstd", magic)
 	}
 }
+
+func TestTimeUnpairedHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		history []v1.History
+	}{
+		{"fewer entries than layers", []v1.History{{CreatedBy: "a"}}},
+		{"fewer non-empty entries than layers", []v1.History{
+			{CreatedBy: "a", EmptyLayer: true},
+			{CreatedBy: "b", EmptyLayer: true},
+			{CreatedBy: "c"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img, err := random.Image(1024, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cf, err := img.ConfigFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cf = cf.DeepCopy()
+			cf.History = tc.history
+			img, err = mutate.ConfigFile(img, cf)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := mutate.Time(img, time.Unix(0, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			layers, err := got.Layers()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(layers) != 2 {
+				t.Errorf("layers = %d, want 2", len(layers))
+			}
+			gcf, err := got.ConfigFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var createdBy []string
+			for _, h := range gcf.History {
+				createdBy = append(createdBy, h.CreatedBy)
+			}
+			for _, h := range tc.history {
+				if !slices.Contains(createdBy, h.CreatedBy) {
+					t.Errorf("history %q lost, got %q", h.CreatedBy, createdBy)
+				}
+			}
+		})
+	}
+}
