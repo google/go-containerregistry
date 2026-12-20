@@ -23,6 +23,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -521,13 +522,9 @@ func Time(img v1.Image, t time.Time, opts ...tarball.LayerOption) (v1.Image, err
 		return nil, fmt.Errorf("setting config file: %w", err)
 	}
 
-	cfg := cf.DeepCopy()
-
-	// Copy basic config over
-	cfg.Architecture = ocf.Architecture
-	cfg.OS = ocf.OS
-	cfg.OSVersion = ocf.OSVersion
-	cfg.Config = ocf.Config
+	cfg := ocf.DeepCopy()
+	cfg.RootFS = cf.RootFS
+	cfg.History = slices.Clone(cf.History)
 
 	// Strip away timestamps from the config file
 	cfg.Created = v1.Time{Time: t}
