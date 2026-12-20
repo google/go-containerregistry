@@ -583,7 +583,6 @@ func TestMutateTime(t *testing.T) {
 			gotConfig := getConfigFile(t, result)
 
 			// manually change the fields we expect to be changed by mutate.Time
-			mutatedOriginalConfig.Author = ""
 			mutatedOriginalConfig.Created = v1.Time{Time: want}
 			for i := range mutatedOriginalConfig.History {
 				mutatedOriginalConfig.History[i].Created = v1.Time{Time: want}
@@ -1574,5 +1573,40 @@ func TestCanonicalLayerOptions(t *testing.T) {
 	}
 	if !bytes.Equal(magic, []byte{0x28, 0xb5, 0x2f, 0xfd}) {
 		t.Errorf("blob magic = %x, want zstd", magic)
+	}
+}
+
+func TestTimeKeepsConfig(t *testing.T) {
+	img, err := random.Image(1024, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf, err := img.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf = cf.DeepCopy()
+	cf.Architecture = "arm"
+	cf.OS = "linux"
+	cf.OSVersion = "1"
+	cf.Variant = "v7"
+	cf.OSFeatures = []string{"win32k"}
+	cf.Author = "author"
+	cf.Container = "container"
+	img, err = mutate.ConfigFile(img, cf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	img, err = mutate.Time(img, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := img.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(cf, got, cmpopts.IgnoreFields(v1.ConfigFile{}, "Created", "History", "RootFS")); diff != "" {
+		t.Errorf("config (-want +got): %s", diff)
 	}
 }
