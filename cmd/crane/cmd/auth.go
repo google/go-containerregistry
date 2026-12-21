@@ -195,6 +195,20 @@ func NewCmdAuthGet(options []crane.Option, argv ...string) *cobra.Command {
 	}
 }
 
+// newRegistryFromServer parses the SERVER argument of `auth login` and
+// `auth logout`. Like `docker login`, it accepts a trailing repository path
+// (e.g. "123456789.ecr.us-east-1.amazonaws.com/my_repository") and ignores it,
+// since credentials are stored per registry. Everything else, including URL
+// schemes, is validated as usual by name.NewRegistry.
+func newRegistryFromServer(server string) (name.Registry, error) {
+	if !strings.Contains(server, "://") {
+		if i := strings.Index(server, "/"); i > 0 {
+			server = server[:i]
+		}
+	}
+	return name.NewRegistry(server)
+}
+
 // NewCmdAuthLogin creates a new `crane auth login` command.
 func NewCmdAuthLogin(argv ...string) *cobra.Command {
 	var opts loginOptions
@@ -212,7 +226,7 @@ func NewCmdAuthLogin(argv ...string) *cobra.Command {
 		Example: eg,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			reg, err := name.NewRegistry(args[0])
+			reg, err := newRegistryFromServer(args[0])
 			if err != nil {
 				return err
 			}
@@ -286,7 +300,7 @@ func NewCmdAuthLogout(argv ...string) *cobra.Command {
 		Example: eg,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			reg, err := name.NewRegistry(args[0])
+			reg, err := newRegistryFromServer(args[0])
 			if err != nil {
 				return err
 			}
