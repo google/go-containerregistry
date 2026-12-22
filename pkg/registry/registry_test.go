@@ -223,7 +223,18 @@ func TestCalls(t *testing.T) {
 			URL:         "/v2/foo/blobs/uploads?digest=sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
 			Code:        http.StatusCreated,
 			Body:        "foo",
-			Header:      map[string]string{"Docker-Content-Digest": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"},
+			Header: map[string]string{
+				"Location":              "/v2/foo/blobs/sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+				"Docker-Content-Digest": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+			},
+		},
+		{
+			Description: "monolithic upload good digest nested repo",
+			Method:      "POST",
+			URL:         "/v2/foo/bar/blobs/uploads/?digest=sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+			Code:        http.StatusCreated,
+			Body:        "foo",
+			Header:      map[string]string{"Location": "/v2/foo/bar/blobs/sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"},
 		},
 		{
 			Description: "monolithic upload bad digest",
@@ -235,10 +246,13 @@ func TestCalls(t *testing.T) {
 		{
 			Description: "upload good digest",
 			Method:      "PUT",
-			URL:         "/v2/foo/blobs/uploads/1?digest=sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+			URL:         "/v2/foo/bar/blobs/uploads/1?digest=sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
 			Code:        http.StatusCreated,
 			Body:        "foo",
-			Header:      map[string]string{"Docker-Content-Digest": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"},
+			Header: map[string]string{
+				"Location":              "/v2/foo/bar/blobs/sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+				"Docker-Content-Digest": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+			},
 		},
 		{
 			Description: "upload bad digest",
@@ -272,7 +286,10 @@ func TestCalls(t *testing.T) {
 			URL:         "/v2/foo/blobs/uploads/1?digest=sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
 			BlobStream:  map[string]string{"1": "foo"},
 			Code:        http.StatusCreated,
-			Header:      map[string]string{"Docker-Content-Digest": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"},
+			Header: map[string]string{
+				"Location":              "/v2/foo/blobs/sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+				"Docker-Content-Digest": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+			},
 		},
 		{
 			Description: "get missing manifest",
@@ -329,6 +346,18 @@ func TestCalls(t *testing.T) {
 			URL:         "/v2/foo/manifests/latest",
 			Code:        http.StatusCreated,
 			Body:        "foo",
+			Header: map[string]string{
+				"Location":              "/v2/foo/manifests/latest",
+				"Docker-Content-Digest": "sha256:" + sha256String("foo"),
+			},
+		},
+		{
+			Description: "create manifest by digest nested repo",
+			Method:      "PUT",
+			URL:         "/v2/foo/bar/manifests/sha256:" + sha256String("foo"),
+			Code:        http.StatusCreated,
+			Body:        "foo",
+			Header:      map[string]string{"Location": "/v2/foo/bar/manifests/sha256:" + sha256String("foo")},
 		},
 		{
 			Description: "create index",
