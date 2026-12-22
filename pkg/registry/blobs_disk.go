@@ -55,7 +55,11 @@ func (m *diskHandler) Stat(_ context.Context, _ string, h v1.Hash) (int64, error
 }
 
 func (m *diskHandler) Get(_ context.Context, _ string, h v1.Hash) (io.ReadCloser, error) {
-	return os.Open(m.blobHashPath(h))
+	f, err := os.Open(m.blobHashPath(h))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	return f, err
 }
 
 func (m *diskHandler) Put(_ context.Context, _ string, h v1.Hash, rc io.ReadCloser) error {
@@ -80,5 +84,9 @@ func (m *diskHandler) Put(_ context.Context, _ string, h v1.Hash, rc io.ReadClos
 }
 
 func (m *diskHandler) Delete(_ context.Context, _ string, h v1.Hash) error {
-	return os.Remove(m.blobHashPath(h))
+	err := os.Remove(m.blobHashPath(h))
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	}
+	return err
 }
