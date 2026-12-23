@@ -12,7 +12,7 @@ toolchain go1.27.5
 require (
 	github.com/docker/cli v29.10.2+incompatible
 	github.com/google/go-cmp v0.7.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/moby/docker-image-spec v1.3.1
 	github.com/moby/moby/api v1.57.1
 	github.com/moby/moby/client v0.6.4
