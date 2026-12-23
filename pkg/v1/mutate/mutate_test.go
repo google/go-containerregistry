@@ -1576,3 +1576,164 @@ func TestCanonicalLayerOptions(t *testing.T) {
 		t.Errorf("blob magic = %x, want zstd", magic)
 	}
 }
+
+func TestTimeUnpairedHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		history []v1.History
+	}{
+		{"fewer entries than layers", []v1.History{{CreatedBy: "a"}}},
+		{"fewer non-empty entries than layers", []v1.History{
+			{CreatedBy: "a", EmptyLayer: true},
+			{CreatedBy: "b", EmptyLayer: true},
+			{CreatedBy: "c"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img, err := random.Image(1024, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cf, err := img.ConfigFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cf = cf.DeepCopy()
+			cf.History = tc.history
+			img, err = mutate.ConfigFile(img, cf)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := mutate.Time(img, time.Unix(0, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			layers, err := got.Layers()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(layers) != 2 {
+				t.Errorf("layers = %d, want 2", len(layers))
+			}
+			gcf, err := got.ConfigFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var createdBy []string
+			for _, h := range gcf.History {
+				createdBy = append(createdBy, h.CreatedBy)
+			}
+			for _, h := range tc.history {
+				if !slices.Contains(createdBy, h.CreatedBy) {
+					t.Errorf("history %q lost, got %q", h.CreatedBy, createdBy)
+				}
+			}
+		})
+	}
+}
+
+type unreadableLayer struct{ v1.Layer }
+
+func (unreadableLayer) Compressed() (io.ReadCloser, error) {
+	return nil, errors.New("layer was read")
+}
+
+func (unreadableLayer) Uncompressed() (io.ReadCloser, error) {
+	return nil, errors.New("layer was read")
+}
+
+func TestCanonicalFunc(t *testing.T) {
+	img, err := random.Image(256, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers, err := img.Layers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := v1.Time{Time: time.Unix(1700000000, 0).UTC()}
+	source, err := mutate.Append(empty.Image,
+		mutate.Addendum{Layer: unreadableLayer{layers[0]}, History: v1.History{Author: "base", Created: created, CreatedBy: "ADD"}},
+		mutate.Addendum{History: v1.History{Author: "base", Created: created, CreatedBy: "ENV", EmptyLayer: true}},
+		mutate.Addendum{Layer: unreadableLayer{layers[1]}, History: v1.History{Author: "base", Created: created, CreatedBy: "RUN"}},
+		mutate.Addendum{History: v1.History{Author: "top", Created: created, CreatedBy: "WORKDIR", EmptyLayer: true}},
+		mutate.Addendum{Layer: layers[2], History: v1.History{Author: "top", Created: created, CreatedBy: "COPY", Comment: "kept"}},
+		mutate.Addendum{History: v1.History{Author: "top", Created: created, CreatedBy: "CMD", EmptyLayer: true}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const baseHistory = 3
+	rewritten, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(makeTarBytes(t, "app/hello.txt", "hello world"))), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("unchanged entries keep history and layer", func(t *testing.T) {
+		var calls []string
+		got, err := mutate.CanonicalFunc(source, func(i int, a mutate.Addendum) (mutate.Addendum, error) {
+			calls = append(calls, a.History.CreatedBy)
+			if (a.Layer == nil) != a.History.EmptyLayer {
+				t.Errorf("entry %d: layer %v does not match EmptyLayer %v", i, a.Layer, a.History.EmptyLayer)
+			}
+			if i < baseHistory {
+				return a, nil
+			}
+			a.History.Created = v1.Time{}
+			a.History.Author = ""
+			if a.Layer != nil {
+				a.Layer = rewritten
+			}
+			return a, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"ADD", "ENV", "RUN", "WORKDIR", "COPY", "CMD"}, calls); diff != "" {
+			t.Errorf("calls (-want +got):\n%s", diff)
+		}
+		cfg, err := got.ConfigFile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]v1.History{
+			{Author: "base", Created: created, CreatedBy: "ADD"},
+			{Author: "base", Created: created, CreatedBy: "ENV", EmptyLayer: true},
+			{Author: "base", Created: created, CreatedBy: "RUN"},
+			{CreatedBy: "WORKDIR", EmptyLayer: true},
+			{CreatedBy: "COPY", Comment: "kept"},
+			{CreatedBy: "CMD", EmptyLayer: true},
+		}, cfg.History); diff != "" {
+			t.Errorf("history (-want +got):\n%s", diff)
+		}
+		man, err := got.Manifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(man.Layers) != 3 {
+			t.Fatalf("got %d layers, want 3", len(man.Layers))
+		}
+		for i, want := range []v1.Layer{layers[0], layers[1], rewritten} {
+			wantDigest, err := want.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if man.Layers[i].Digest != wantDigest {
+				t.Errorf("layer %d digest = %v, want %v", i, man.Layers[i].Digest, wantDigest)
+			}
+		}
+	})
+
+	t.Run("errors are returned", func(t *testing.T) {
+		want := errors.New("rewrite failed")
+		_, err := mutate.CanonicalFunc(source, func(int, mutate.Addendum) (mutate.Addendum, error) {
+			return mutate.Addendum{}, want
+		})
+		if !errors.Is(err, want) {
+			t.Errorf("error = %v, want %v", err, want)
+		}
+	})
+}

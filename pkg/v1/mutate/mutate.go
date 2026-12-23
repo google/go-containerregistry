@@ -471,6 +471,22 @@ func hasWindowsDrivePrefix(name string) bool {
 // Time sets all timestamps in an image to the given timestamp.
 // Layers are rewritten as dockerv2+gzip unless opts say otherwise.
 func Time(img v1.Image, t time.Time, opts ...tarball.LayerOption) (v1.Image, error) {
+	return timeFunc(img, t, addendumTime(t, opts...))
+}
+
+func addendumTime(t time.Time, opts ...tarball.LayerOption) func(int, Addendum) (Addendum, error) {
+	return func(_ int, a Addendum) (Addendum, error) {
+		a.History.Created = v1.Time{Time: t}
+		// Explicitly ignore Author field; which hinders reproducibility
+		a.History.Author = ""
+		if a.Layer != nil {
+			a.Layer = layerTime(a.Layer, t, opts...)
+		}
+		return a, nil
+	}
+}
+
+func timeFunc(img v1.Image, t time.Time, f func(i int, a Addendum) (Addendum, error)) (v1.Image, error) {
 	newImage := empty.Image
 
 	layers, err := img.Layers()
@@ -483,32 +499,25 @@ func Time(img v1.Image, t time.Time, opts ...tarball.LayerOption) (v1.Image, err
 		return nil, fmt.Errorf("getting original config file: %w", err)
 	}
 
-	addendums := make([]Addendum, max(len(ocf.History), len(layers)))
-	var historyIdx, addendumIdx int
-	for layerIdx := 0; layerIdx < len(layers); addendumIdx, layerIdx = addendumIdx+1, layerIdx+1 {
-		newLayer := layerTime(layers[layerIdx], t, opts...)
-
-		// try to search for the history entry that corresponds to this layer
-		for ; historyIdx < len(ocf.History); historyIdx++ {
-			addendums[addendumIdx].History = ocf.History[historyIdx]
-			// if it's an EmptyLayer, do not set the Layer and have the Addendum with just the History
-			// and move on to the next History entry
-			if ocf.History[historyIdx].EmptyLayer {
-				addendumIdx++
-				continue
-			}
-			// otherwise, we can exit from the cycle
-			historyIdx++
-			break
+	addendums := make([]Addendum, 0, max(len(ocf.History), len(layers)))
+	var layerIdx int
+	for _, h := range ocf.History {
+		add := Addendum{History: h}
+		if !h.EmptyLayer && layerIdx < len(layers) {
+			add.Layer = layers[layerIdx]
+			layerIdx++
 		}
-		if addendumIdx < len(addendums) {
-			addendums[addendumIdx].Layer = newLayer
-		}
+		addendums = append(addendums, add)
+	}
+	for ; layerIdx < len(layers); layerIdx++ {
+		addendums = append(addendums, Addendum{Layer: layers[layerIdx]})
 	}
 
-	// add all leftover History entries
-	for ; historyIdx < len(ocf.History); historyIdx, addendumIdx = historyIdx+1, addendumIdx+1 {
-		addendums[addendumIdx].History = ocf.History[historyIdx]
+	for i, a := range addendums {
+		addendums[i], err = f(i, a)
+		if err != nil {
+			return nil, fmt.Errorf("rewriting history entry %d: %w", i, err)
+		}
 	}
 
 	newImage, err = Append(newImage, addendums...)
@@ -531,16 +540,6 @@ func Time(img v1.Image, t time.Time, opts ...tarball.LayerOption) (v1.Image, err
 
 	// Strip away timestamps from the config file
 	cfg.Created = v1.Time{Time: t}
-
-	for i, h := range cfg.History {
-		h.Created = v1.Time{Time: t}
-		h.CreatedBy = ocf.History[i].CreatedBy
-		h.Comment = ocf.History[i].Comment
-		h.EmptyLayer = ocf.History[i].EmptyLayer
-		// Explicitly ignore Author field; which hinders reproducibility
-		h.Author = ""
-		cfg.History[i] = h
-	}
 
 	return ConfigFile(newImage, cfg)
 }
@@ -672,9 +671,15 @@ func (l *timeLayer) MediaType() (types.MediaType, error) {
 // Canonical is a helper function to combine Time and configFile
 // to remove any randomness during a docker build.
 func Canonical(img v1.Image, opts ...tarball.LayerOption) (v1.Image, error) {
+	return CanonicalFunc(img, addendumTime(time.Time{}, opts...))
+}
+
+// CanonicalFunc is Canonical with f in place of the history and layer rewrite.
+// Layer is nil for history entries without one. Layers without a history entry
+// come last. The result is only reproducible if what f returns is.
+func CanonicalFunc(img v1.Image, f func(i int, a Addendum) (Addendum, error)) (v1.Image, error) {
 	// Set all timestamps to 0
-	created := time.Time{}
-	img, err := Time(img, created, opts...)
+	img, err := timeFunc(img, time.Time{}, f)
 	if err != nil {
 		return nil, err
 	}
