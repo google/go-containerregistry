@@ -170,6 +170,36 @@ type blobs struct {
 	log     *log.Logger
 }
 
+func (b *blobs) mount(ctx context.Context, repo, from string, h v1.Hash, bph BlobPutHandler) bool {
+	if bsh, ok := b.blobHandler.(BlobStatHandler); ok {
+		if _, err := bsh.Stat(ctx, repo, h); err == nil {
+			return true
+		}
+		if from == "" || from == repo {
+			return false
+		}
+		if _, err := bsh.Stat(ctx, from, h); err != nil {
+			return false
+		}
+	} else if rc, err := b.blobHandler.Get(ctx, repo, h); err == nil {
+		rc.Close()
+		return true
+	} else if from == "" || from == repo {
+		return false
+	}
+	rc, err := b.blobHandler.Get(ctx, from, h)
+	if err != nil {
+		return false
+	}
+	defer rc.Close()
+	vrc, err := verify.ReadCloser(rc, verify.SizeUnknown, h)
+	if err != nil {
+		return false
+	}
+	defer vrc.Close()
+	return bph.Put(ctx, repo, h, vrc) == nil
+}
+
 func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 	elem := strings.Split(req.URL.Path, "/")
 	elem = elem[1:]
@@ -384,6 +414,19 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 			resp.Header().Set("Docker-Content-Digest", h.String())
 			resp.WriteHeader(http.StatusCreated)
 			return nil
+		}
+
+		if h, err := v1.NewHash(req.URL.Query().Get("mount")); err == nil {
+			from := req.URL.Query().Get("from")
+			if from != "" {
+				from = req.URL.Host + from
+			}
+			if b.mount(req.Context(), repo, from, h, bph) {
+				resp.Header().Set("Location", "/"+path.Join("v2", path.Join(elem[1:len(elem)-2]...), "blobs", h.String()))
+				resp.Header().Set("Docker-Content-Digest", h.String())
+				resp.WriteHeader(http.StatusCreated)
+				return nil
+			}
 		}
 
 		id := fmt.Sprint(rand.Int63())
