@@ -15,6 +15,8 @@
 package registry_test
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -651,4 +653,97 @@ func TestCalls(t *testing.T) {
 		logger = log.New(io.Discard, "", log.Ldate)
 		t.Run(tc.Description+" - custom log", testf)
 	}
+}
+
+func TestBlobMount(t *testing.T) {
+	h := registry.New()
+	digest := "sha256:" + sha256String("mounted blob content")
+	missing := "sha256:" + sha256String("does not exist")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/repo2/blobs/uploads/?digest="+url.QueryEscape(digest), strings.NewReader("mounted blob content")))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("seed upload: got %d, want %d", rec.Code, http.StatusCreated)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		query    string
+		wantCode int
+		wantLoc  string
+		wantDig  string
+	}{
+		{"cross-repo", "?from=repo2&mount=" + url.QueryEscape(digest), http.StatusCreated, "/v2/org/repo1/blobs/" + digest, digest},
+		{"anonymous", "?mount=" + url.QueryEscape(digest), http.StatusCreated, "/v2/org/repo1/blobs/" + digest, digest},
+		{"missing fallback", "?from=repo2&mount=" + url.QueryEscape(missing), http.StatusAccepted, "/v2/org/repo1/blobs/uploads/", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/org/repo1/blobs/uploads/"+tc.query, nil))
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status: got %d, want %d", rec.Code, tc.wantCode)
+			}
+			if got := rec.Header().Get("Location"); !strings.HasPrefix(got, tc.wantLoc) {
+				t.Fatalf("Location: got %q, want prefix %q", got, tc.wantLoc)
+			}
+			if got := rec.Header().Get("Docker-Content-Digest"); got != tc.wantDig {
+				t.Fatalf("Docker-Content-Digest: got %q, want %q", got, tc.wantDig)
+			}
+		})
+	}
+
+	t.Run("repo-scoped handler copies and verifies", func(t *testing.T) {
+		bh := &repoScopedBlobHandler{blobs: map[string][]byte{
+			"repo2|" + digest:  []byte("mounted blob content"),
+			"repo2|" + missing: []byte("corrupt content"),
+		}}
+		rh := registry.New(registry.WithBlobHandler(bh))
+
+		// Without from, blob in repo2 cannot be mounted into org/repo1 -> 202.
+		rec := httptest.NewRecorder()
+		rh.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/org/repo1/blobs/uploads/?mount="+url.QueryEscape(digest), nil))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("anonymous mount on repo-scoped handler: got %d, want %d", rec.Code, http.StatusAccepted)
+		}
+
+		// Corrupt blob in repo2 fails verify.ReadCloser -> 202.
+		rec = httptest.NewRecorder()
+		rh.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/org/repo1/blobs/uploads/?from=repo2&mount="+url.QueryEscape(missing), nil))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("corrupt mount: got %d, want %d", rec.Code, http.StatusAccepted)
+		}
+
+		// Valid blob in repo2 copies into org/repo1 -> 201 and is readable from org/repo1.
+		rec = httptest.NewRecorder()
+		rh.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/org/repo1/blobs/uploads/?from=repo2&mount="+url.QueryEscape(digest), nil))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("repo-scoped mount: got %d, want %d", rec.Code, http.StatusCreated)
+		}
+		rec = httptest.NewRecorder()
+		rh.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v2/org/repo1/blobs/"+digest, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "mounted blob content" {
+			t.Fatalf("GET mounted blob: got (%d, %q)", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+type repoScopedBlobHandler struct {
+	blobs map[string][]byte
+}
+
+func (r *repoScopedBlobHandler) Get(_ context.Context, repo string, h v1.Hash) (io.ReadCloser, error) {
+	b, ok := r.blobs[repo+"|"+h.String()]
+	if !ok {
+		return nil, registry.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (r *repoScopedBlobHandler) Put(_ context.Context, repo string, h v1.Hash, rc io.ReadCloser) error {
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		return err
+	}
+	r.blobs[repo+"|"+h.String()] = b
+	return nil
 }
