@@ -24,6 +24,7 @@ import (
 	"math/rand"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -170,6 +171,40 @@ type blobs struct {
 	log     *log.Logger
 }
 
+var regErrBlobUploadUnknown = &regError{
+	Status:  http.StatusNotFound,
+	Code:    "BLOB_UPLOAD_UNKNOWN",
+	Message: "blob upload unknown",
+}
+
+func uploadRange(n int) string {
+	if n == 0 {
+		return "0-0"
+	}
+	return fmt.Sprintf("0-%d", n-1)
+}
+
+func checkUploadContentRange(contentRange string, curLen int) *regError {
+	startStr, endStr, found := strings.Cut(contentRange, "-")
+	start, err1 := strconv.ParseUint(startStr, 10, 63)
+	end, err2 := strconv.ParseUint(endStr, 10, 63)
+	if !found || err1 != nil || err2 != nil || end < start {
+		return &regError{
+			Status:  http.StatusRequestedRangeNotSatisfiable,
+			Code:    "BLOB_UPLOAD_UNKNOWN",
+			Message: "We don't understand your Content-Range",
+		}
+	}
+	if int(start) != curLen {
+		return &regError{
+			Status:  http.StatusRequestedRangeNotSatisfiable,
+			Code:    "BLOB_UPLOAD_UNKNOWN",
+			Message: "Your content range doesn't match what we have",
+		}
+	}
+	return nil
+}
+
 func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 	elem := strings.Split(req.URL.Path, "/")
 	elem = elem[1:]
@@ -241,6 +276,19 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 		return nil
 
 	case http.MethodGet:
+		if service == "uploads" {
+			b.lock.Lock()
+			data, ok := b.uploads[target]
+			b.lock.Unlock()
+			if !ok {
+				return regErrBlobUploadUnknown
+			}
+			resp.Header().Set("Location", "/"+path.Join("v2", path.Join(elem[1:len(elem)-3]...), "blobs/uploads", target))
+			resp.Header().Set("Range", uploadRange(len(data)))
+			resp.WriteHeader(http.StatusNoContent)
+			return nil
+		}
+
 		h, err := v1.NewHash(target)
 		if err != nil {
 			return &regError{
@@ -387,6 +435,9 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 		}
 
 		id := fmt.Sprint(rand.Int63())
+		b.lock.Lock()
+		b.uploads[id] = []byte{}
+		b.lock.Unlock()
 		resp.Header().Set("Location", "/"+path.Join("v2", path.Join(elem[1:len(elem)-2]...), "blobs/uploads", id))
 		resp.Header().Set("Range", "0-0")
 		resp.WriteHeader(http.StatusAccepted)
@@ -402,28 +453,16 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 		}
 
 		if contentRange != "" {
-			start, end := 0, 0
-			if _, err := fmt.Sscanf(contentRange, "%d-%d", &start, &end); err != nil {
-				return &regError{
-					Status:  http.StatusRequestedRangeNotSatisfiable,
-					Code:    "BLOB_UPLOAD_UNKNOWN",
-					Message: "We don't understand your Content-Range",
-				}
-			}
 			b.lock.Lock()
 			defer b.lock.Unlock()
-			if start != len(b.uploads[target]) {
-				return &regError{
-					Status:  http.StatusRequestedRangeNotSatisfiable,
-					Code:    "BLOB_UPLOAD_UNKNOWN",
-					Message: "Your content range doesn't match what we have",
-				}
+			if rerr := checkUploadContentRange(contentRange, len(b.uploads[target])); rerr != nil {
+				return rerr
 			}
 			l := bytes.NewBuffer(b.uploads[target])
 			io.Copy(l, req.Body)
 			b.uploads[target] = l.Bytes()
 			resp.Header().Set("Location", "/"+path.Join("v2", path.Join(elem[1:len(elem)-3]...), "blobs/uploads", target))
-			resp.Header().Set("Range", fmt.Sprintf("0-%d", len(l.Bytes())-1))
+			resp.Header().Set("Range", uploadRange(len(l.Bytes())))
 			// OCI Distribution spec §10.5 requires 202 Accepted for chunk uploads.
 			resp.WriteHeader(http.StatusAccepted)
 			return nil
@@ -431,7 +470,7 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 
 		b.lock.Lock()
 		defer b.lock.Unlock()
-		if _, ok := b.uploads[target]; ok {
+		if len(b.uploads[target]) > 0 {
 			return &regError{
 				Status:  http.StatusBadRequest,
 				Code:    "BLOB_UPLOAD_INVALID",
@@ -444,7 +483,7 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 
 		b.uploads[target] = l.Bytes()
 		resp.Header().Set("Location", "/"+path.Join("v2", path.Join(elem[1:len(elem)-3]...), "blobs/uploads", target))
-		resp.Header().Set("Range", fmt.Sprintf("0-%d", len(l.Bytes())-1))
+		resp.Header().Set("Range", uploadRange(len(l.Bytes())))
 		// OCI Distribution spec §10.5 requires 202 Accepted for chunk uploads.
 		resp.WriteHeader(http.StatusAccepted)
 		return nil
@@ -473,6 +512,12 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 
 		b.lock.Lock()
 		defer b.lock.Unlock()
+
+		if contentRange != "" {
+			if rerr := checkUploadContentRange(contentRange, len(b.uploads[target])); rerr != nil {
+				return rerr
+			}
+		}
 
 		h, err := v1.NewHash(digest)
 		if err != nil {
@@ -511,6 +556,18 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 		return nil
 
 	case http.MethodDelete:
+		if service == "uploads" {
+			b.lock.Lock()
+			_, ok := b.uploads[target]
+			delete(b.uploads, target)
+			b.lock.Unlock()
+			if !ok {
+				return regErrBlobUploadUnknown
+			}
+			resp.WriteHeader(http.StatusNoContent)
+			return nil
+		}
+
 		bdh, ok := b.blobHandler.(BlobDeleteHandler)
 		if !ok {
 			return regErrUnsupported
