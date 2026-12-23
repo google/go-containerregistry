@@ -179,27 +179,28 @@ func parseByteRange(rangeHeader string, size int64) (start, end int64, ok bool) 
 	if !found || !strings.EqualFold(unit, "bytes") || !hasDash || size <= 0 {
 		return 0, 0, false
 	}
-	startStr, endStr = strings.TrimSpace(startStr), strings.TrimSpace(endStr)
 
 	if startStr == "" {
-		suffix, err := strconv.ParseInt(endStr, 10, 64)
-		if err != nil || suffix <= 0 {
+		suffix, err := strconv.ParseUint(endStr, 10, 63)
+		if err != nil || suffix == 0 {
 			return 0, 0, false
 		}
-		return max(size-suffix, 0), size - 1, true
+		return max(size-int64(suffix), 0), size - 1, true
 	}
 
-	var err error
-	if start, err = strconv.ParseInt(startStr, 10, 64); err != nil || start < 0 || start >= size {
+	uStart, err := strconv.ParseUint(startStr, 10, 63)
+	if err != nil || int64(uStart) >= size {
 		return 0, 0, false
 	}
+	start = int64(uStart)
 	if endStr == "" {
 		return start, size - 1, true
 	}
-	if end, err = strconv.ParseInt(endStr, 10, 64); err != nil || end < start {
+	uEnd, err := strconv.ParseUint(endStr, 10, 63)
+	if err != nil || int64(uEnd) < start {
 		return 0, 0, false
 	}
-	return start, min(end, size-1), true
+	return start, min(int64(uEnd), size-1), true
 }
 
 func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
