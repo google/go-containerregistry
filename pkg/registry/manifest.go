@@ -46,9 +46,10 @@ type manifest struct {
 
 type manifests struct {
 	// maps repo -> manifest tag/digest -> manifest
-	manifests map[string]map[string]manifest
-	lock      sync.RWMutex
-	log       *log.Logger
+	manifests        map[string]map[string]manifest
+	referrersEnabled bool
+	lock             sync.RWMutex
+	log              *log.Logger
 }
 
 func isManifest(req *http.Request) bool {
@@ -215,6 +216,14 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 		// See https://docs.docker.com/engine/reference/commandline/pull/#pull-an-image-by-digest-immutable-identifier.
 		m.manifests[repo][digest] = mf
 		m.manifests[repo][target] = mf
+		if m.referrersEnabled {
+			var refPointer struct {
+				Subject *v1.Descriptor `json:"subject"`
+			}
+			if err := json.Unmarshal(mf.blob, &refPointer); err == nil && refPointer.Subject != nil && refPointer.Subject.Digest != (v1.Hash{}) {
+				resp.Header().Set("OCI-Subject", refPointer.Subject.Digest.String())
+			}
+		}
 		resp.Header().Set("Docker-Content-Digest", digest)
 		resp.WriteHeader(http.StatusCreated)
 		return nil
@@ -363,7 +372,6 @@ func (m *manifests) handleCatalog(resp http.ResponseWriter, req *http.Request) *
 	}
 }
 
-// TODO: implement handling of artifactType querystring
 func (m *manifests) handleReferrers(resp http.ResponseWriter, req *http.Request) *regError {
 	// Ensure this is a GET request
 	if req.Method != "GET" {
@@ -388,58 +396,53 @@ func (m *manifests) handleReferrers(resp http.ResponseWriter, req *http.Request)
 		}
 	}
 
+	artifactTypeFilter := req.URL.Query().Get("artifactType")
+
 	m.lock.RLock()
 	defer m.lock.RUnlock()
-
-	digestToManifestMap, repoExists := m.manifests[repo]
-	if !repoExists {
-		return &regError{
-			Status:  http.StatusNotFound,
-			Code:    "NAME_UNKNOWN",
-			Message: "Unknown name",
-		}
-	}
 
 	im := v1.IndexManifest{
 		SchemaVersion: 2,
 		MediaType:     types.OCIImageIndex,
 		Manifests:     []v1.Descriptor{},
 	}
-	for digest, manifest := range digestToManifestMap {
+	for digest, manifest := range m.manifests[repo] {
 		h, err := v1.NewHash(digest)
 		if err != nil {
 			continue
 		}
-		var refPointer struct {
-			Subject *v1.Descriptor `json:"subject"`
-		}
-		json.Unmarshal(manifest.blob, &refPointer)
-		if refPointer.Subject == nil {
-			continue
-		}
-		referenceDigest := refPointer.Subject.Digest
-		if referenceDigest.String() != target {
-			continue
-		}
-		// At this point, we know the current digest references the target
-		var imageAsArtifact struct {
-			Config struct {
+		var ref struct {
+			Subject      *v1.Descriptor `json:"subject"`
+			ArtifactType string         `json:"artifactType"`
+			Config       struct {
 				MediaType string `json:"mediaType"`
 			} `json:"config"`
 			Annotations map[string]string `json:"annotations"`
 		}
-		json.Unmarshal(manifest.blob, &imageAsArtifact)
+		if err := json.Unmarshal(manifest.blob, &ref); err != nil || ref.Subject == nil || ref.Subject.Digest.String() != target {
+			continue
+		}
+		artifactType := ref.ArtifactType
+		if artifactType == "" {
+			artifactType = ref.Config.MediaType
+		}
+		if artifactTypeFilter != "" && artifactType != artifactTypeFilter {
+			continue
+		}
 		im.Manifests = append(im.Manifests, v1.Descriptor{
 			MediaType:    types.MediaType(manifest.contentType),
 			Size:         int64(len(manifest.blob)),
 			Digest:       h,
-			ArtifactType: imageAsArtifact.Config.MediaType,
-			Annotations:  imageAsArtifact.Annotations,
+			ArtifactType: artifactType,
+			Annotations:  ref.Annotations,
 		})
 	}
 	msg, _ := json.Marshal(&im)
 	resp.Header().Set("Content-Length", fmt.Sprint(len(msg)))
 	resp.Header().Set("Content-Type", string(types.OCIImageIndex))
+	if artifactTypeFilter != "" {
+		resp.Header().Set("OCI-Filters-Applied", "artifactType")
+	}
 	resp.WriteHeader(http.StatusOK)
 	io.Copy(resp, bytes.NewReader([]byte(msg)))
 	return nil

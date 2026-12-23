@@ -87,7 +87,7 @@ Contents are can be stored in memory (when the process exits, pushed data is los
 
 			s := &http.Server{
 				ReadHeaderTimeout: 5 * time.Second, // prevent slowloris, quiet linter
-				Handler:           registry.New(registry.WithBlobHandler(bh)),
+				Handler:           registry.New(registry.WithBlobHandler(bh), registry.WithReferrersSupport(true)),
 			}
 			log.Printf("serving on port %s", port)
 

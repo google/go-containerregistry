@@ -15,6 +15,7 @@
 package registry_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -515,7 +516,11 @@ func TestCalls(t *testing.T) {
 			Description: "fetch references, missing repo",
 			Method:      "GET",
 			URL:         "/v2/does-not-exist/referrers/sha256:" + sha256String("foo"),
-			Code:        http.StatusNotFound,
+			Code:        http.StatusOK,
+			Header: map[string]string{
+				"Content-Type": "application/vnd.oci.image.index.v1+json",
+			},
+			Want: `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`,
 		},
 		{
 			Description: "fetch references, bad target (tag vs. digest)",
@@ -650,5 +655,69 @@ func TestCalls(t *testing.T) {
 		t.Run(tc.Description, testf)
 		logger = log.New(io.Discard, "", log.Ldate)
 		t.Run(tc.Description+" - custom log", testf)
+	}
+}
+
+func TestReferrersOCI11(t *testing.T) {
+	subjectDigest := "sha256:" + sha256String("subject")
+	artifactV1 := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.example.v1","config":{"mediaType":"application/vnd.oci.empty.v1+json"},"subject":{"digest":%q}}`, subjectDigest)
+	configFallback := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.example.config"},"subject":{"digest":%q}}`, subjectDigest)
+	indexWithSubject := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","artifactType":"application/vnd.example.index","manifests":[],"subject":{"digest":%q}}`, subjectDigest)
+
+	put := func(h http.Handler, ref, ct, body, wantSubject string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/v2/foo/manifests/"+ref, strings.NewReader(body))
+		req.Header.Set("Content-Type", ct)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s: got %d, want %d", ref, rec.Code, http.StatusCreated)
+		}
+		if got := rec.Header().Get("OCI-Subject"); got != wantSubject {
+			t.Fatalf("PUT %s OCI-Subject: got %q, want %q", ref, got, wantSubject)
+		}
+	}
+
+	// OCI-Subject header is omitted when referrers are disabled.
+	put(registry.New(registry.WithReferrersSupport(false)), "a1", "application/vnd.oci.image.manifest.v1+json", artifactV1, "")
+
+	h := registry.New(registry.WithReferrersSupport(true))
+	put(h, "a1", "application/vnd.oci.image.manifest.v1+json", artifactV1, subjectDigest)
+	put(h, "a2", "application/vnd.oci.image.manifest.v1+json", configFallback, subjectDigest)
+	put(h, "idx", "application/vnd.oci.image.index.v1+json", indexWithSubject, subjectDigest)
+
+	for _, tc := range []struct {
+		filter     string
+		wantHeader string
+		wantCount  int
+	}{
+		{"", "", 3},
+		{"application/vnd.example.v1", "artifactType", 1},
+		{"application/vnd.example.config", "artifactType", 1},
+		{"application/vnd.example.index", "artifactType", 1},
+		{"application/vnd.example.none", "artifactType", 0},
+	} {
+		target := "/v2/foo/referrers/" + subjectDigest
+		if tc.filter != "" {
+			target += "?artifactType=" + url.QueryEscape(tc.filter)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: got %d, want %d", target, rec.Code, http.StatusOK)
+		}
+		if got := rec.Header().Get("OCI-Filters-Applied"); got != tc.wantHeader {
+			t.Fatalf("GET %s OCI-Filters-Applied: got %q, want %q", target, got, tc.wantHeader)
+		}
+		var im v1.IndexManifest
+		if err := json.NewDecoder(rec.Body).Decode(&im); err != nil {
+			t.Fatalf("decoding %s: %v", target, err)
+		}
+		if len(im.Manifests) != tc.wantCount {
+			t.Fatalf("GET %s count: got %d, want %d", target, len(im.Manifests), tc.wantCount)
+		}
+		if tc.wantCount == 1 && im.Manifests[0].ArtifactType != tc.filter {
+			t.Fatalf("GET %s artifactType: got %q, want %q", target, im.Manifests[0].ArtifactType, tc.filter)
+		}
 	}
 }
