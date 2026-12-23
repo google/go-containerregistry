@@ -318,6 +318,10 @@ func calculateTarballSize(imageToTags map[v1.Image][]string, mBytes []byte) (siz
 			}
 			seenLayerDigests[hex] = struct{}{}
 			size += calculateSingleFileInTarSize(l.Size)
+			// Long layer names need two extra blocks for the PAX header and path.
+			if len(hex)+len(layerExtensionForMediaType(l.MediaType)) > 100 {
+				size += 2 * 512
+			}
 		}
 	}
 	// add the manifest
@@ -482,6 +486,10 @@ func calculateSingleFileInTarSize(in int64) (out int64) {
 
 func layerExtension(l v1.Layer) string {
 	mt, _ := l.MediaType()
+	return layerExtensionForMediaType(mt)
+}
+
+func layerExtensionForMediaType(mt types.MediaType) string {
 	switch mt {
 	case types.OCILayerZStd:
 		return ".tar.zst"
