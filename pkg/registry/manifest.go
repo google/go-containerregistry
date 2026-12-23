@@ -16,6 +16,7 @@ package registry
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,6 +98,15 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 	target := elem[len(elem)-1]
 	repo := strings.Join(elem[1:len(elem)-2], "/")
 
+	var targetHash v1.Hash
+	hasDigest := strings.Contains(target, ":")
+	if hasDigest && (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodPut || req.Method == http.MethodDelete) {
+		var err error
+		if targetHash, err = v1.NewHash(target); err != nil {
+			return regErrDigestInvalid
+		}
+	}
+
 	switch req.Method {
 	case http.MethodGet:
 		m.lock.RLock()
@@ -157,6 +167,16 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 	case http.MethodPut:
 		b := &bytes.Buffer{}
 		io.Copy(b, req.Body)
+		if hasDigest {
+			hasher, err := v1.Hasher(targetHash.Algorithm)
+			if err != nil {
+				return regErrDigestInvalid
+			}
+			hasher.Write(b.Bytes())
+			if hex.EncodeToString(hasher.Sum(nil)) != targetHash.Hex {
+				return regErrDigestMismatch
+			}
+		}
 		h, _, _ := v1.SHA256(bytes.NewReader(b.Bytes()))
 		digest := h.String()
 		mf := manifest{
