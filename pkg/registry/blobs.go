@@ -78,7 +78,7 @@ type BlobPutHandler interface {
 // BlobDeleteHandler is an extension interface representing a blob storage
 // backend that can delete blob contents.
 type BlobDeleteHandler interface {
-	// Delete the blob contents.
+	// Delete the blob contents, or ErrNotFound if the blob wasn't found.
 	Delete(ctx context.Context, repo string, h v1.Hash) error
 }
 
@@ -525,6 +525,9 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 			}
 		}
 		if err := bdh.Delete(req.Context(), repo, h); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return regErrBlobUnknown
+			}
 			return regErrInternal(err)
 		}
 		resp.WriteHeader(http.StatusAccepted)

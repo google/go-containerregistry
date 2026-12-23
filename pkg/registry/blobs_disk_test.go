@@ -16,6 +16,7 @@ package registry_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -139,4 +140,22 @@ func writeEmptyBlobAtDigest(t *testing.T, dir string) v1.Hash {
 		t.Fatal(err)
 	}
 	return h
+}
+
+func TestDiskMissingBlobReturnsNotFound(t *testing.T) {
+	h, _, _ := v1.SHA256(strings.NewReader("missing blob"))
+	bh := registry.NewDiskBlobHandler(t.TempDir())
+
+	if _, err := bh.Get(context.Background(), "foo/bar", h); !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("Get() missing blob error = %v, want %v", err, registry.ErrNotFound)
+	}
+	if err := bh.(registry.BlobDeleteHandler).Delete(context.Background(), "foo/bar", h); !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("Delete() missing blob error = %v, want %v", err, registry.ErrNotFound)
+	}
+
+	rec := httptest.NewRecorder()
+	registry.New(registry.WithBlobHandler(bh)).ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/v2/foo/bar/blobs/"+h.String(), nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("DELETE missing blob status: got %d, want %d", rec.Code, http.StatusNotFound)
+	}
 }
