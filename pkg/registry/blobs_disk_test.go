@@ -16,7 +16,9 @@ package registry_test
 
 import (
 	"context"
+	"crypto/sha512"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -139,4 +141,17 @@ func writeEmptyBlobAtDigest(t *testing.T, dir string) v1.Hash {
 		t.Fatal(err)
 	}
 	return h
+}
+
+func TestDiskSHA512Blob(t *testing.T) {
+	content := "sha512 disk blob contents"
+	h := v1.Hash{Algorithm: "sha512", Hex: fmt.Sprintf("%x", sha512.Sum512([]byte(content)))}
+	bh := registry.NewDiskBlobHandler(t.TempDir())
+
+	if err := bh.(registry.BlobPutHandler).Put(context.Background(), "foo/bar", h, io.NopCloser(strings.NewReader(content))); err != nil {
+		t.Fatalf("Put() sha512 blob: %v", err)
+	}
+	if size, err := bh.(registry.BlobStatHandler).Stat(context.Background(), "foo/bar", h); err != nil || size != int64(len(content)) {
+		t.Fatalf("Stat() sha512 blob = (%d, %v), want (%d, nil)", size, err, len(content))
+	}
 }
