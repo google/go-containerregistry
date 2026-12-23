@@ -16,6 +16,7 @@ package registry
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,6 +43,19 @@ type listTags struct {
 type manifest struct {
 	contentType string
 	blob        []byte
+	digest      string
+}
+
+func hashReader(algo string, r io.Reader) (v1.Hash, int64, error) {
+	hasher, err := v1.Hasher(algo)
+	if err != nil {
+		return v1.Hash{}, 0, err
+	}
+	n, err := io.Copy(hasher, r)
+	if err != nil {
+		return v1.Hash{}, 0, err
+	}
+	return v1.Hash{Algorithm: algo, Hex: hex.EncodeToString(hasher.Sum(nil))}, n, nil
 }
 
 type manifests struct {
@@ -119,8 +133,7 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 			}
 		}
 
-		h, _, _ := v1.SHA256(bytes.NewReader(m.blob))
-		resp.Header().Set("Docker-Content-Digest", h.String())
+		resp.Header().Set("Docker-Content-Digest", m.digest)
 		resp.Header().Set("Content-Type", m.contentType)
 		resp.Header().Set("Content-Length", fmt.Sprint(len(m.blob)))
 		resp.WriteHeader(http.StatusOK)
@@ -147,8 +160,7 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 			}
 		}
 
-		h, _, _ := v1.SHA256(bytes.NewReader(m.blob))
-		resp.Header().Set("Docker-Content-Digest", h.String())
+		resp.Header().Set("Docker-Content-Digest", m.digest)
 		resp.Header().Set("Content-Type", m.contentType)
 		resp.Header().Set("Content-Length", fmt.Sprint(len(m.blob)))
 		resp.WriteHeader(http.StatusOK)
@@ -157,11 +169,19 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 	case http.MethodPut:
 		b := &bytes.Buffer{}
 		io.Copy(b, req.Body)
-		h, _, _ := v1.SHA256(bytes.NewReader(b.Bytes()))
+		algo := "sha256"
+		if h, err := v1.NewHash(target); err == nil {
+			algo = h.Algorithm
+		}
+		h, _, err := hashReader(algo, bytes.NewReader(b.Bytes()))
+		if err != nil {
+			return regErrDigestInvalid
+		}
 		digest := h.String()
 		mf := manifest{
 			blob:        b.Bytes(),
 			contentType: req.Header.Get("Content-Type"),
+			digest:      digest,
 		}
 
 		// If the manifest is a manifest list, check that the manifest
@@ -272,7 +292,7 @@ func (m *manifests) handleTags(resp http.ResponseWriter, req *http.Request) *reg
 
 		var tags []string
 		for tag := range c {
-			if !strings.Contains(tag, "sha256:") {
+			if !strings.Contains(tag, ":") {
 				tags = append(tags, tag)
 			}
 		}

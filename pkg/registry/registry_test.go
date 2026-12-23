@@ -15,6 +15,7 @@
 package registry_test
 
 import (
+	"crypto/sha512"
 	"fmt"
 	"io"
 	"log"
@@ -48,6 +49,10 @@ const (
 func sha256String(s string) string {
 	h, _, _ := v1.SHA256(strings.NewReader(s))
 	return h.Hex
+}
+
+func sha512String(s string) string {
+	return fmt.Sprintf("%x", sha512.Sum512([]byte(s)))
 }
 
 func TestCalls(t *testing.T) {
@@ -315,6 +320,39 @@ func TestCalls(t *testing.T) {
 			URL:         "/v2/foo/manifests/sha256:" + sha256String("foo"),
 			Code:        http.StatusOK,
 			Want:        "foo",
+		},
+		{
+			Description: "create manifest by sha512 digest",
+			Method:      "PUT",
+			URL:         "/v2/foo/manifests/sha512:" + sha512String("foo"),
+			Code:        http.StatusCreated,
+			Body:        "foo",
+			Header:      map[string]string{"Docker-Content-Digest": "sha512:" + sha512String("foo")},
+		},
+		{
+			Description: "get manifest by sha512 digest",
+			Manifests:   map[string]string{"foo/manifests/sha512:" + sha512String("foo"): "foo"},
+			Method:      "GET",
+			URL:         "/v2/foo/manifests/sha512:" + sha512String("foo"),
+			Code:        http.StatusOK,
+			Header:      map[string]string{"Docker-Content-Digest": "sha512:" + sha512String("foo")},
+			Want:        "foo",
+		},
+		{
+			Description: "head manifest by sha512 digest",
+			Manifests:   map[string]string{"foo/manifests/sha512:" + sha512String("foo"): "foo"},
+			Method:      "HEAD",
+			URL:         "/v2/foo/manifests/sha512:" + sha512String("foo"),
+			Code:        http.StatusOK,
+			Header:      map[string]string{"Docker-Content-Digest": "sha512:" + sha512String("foo")},
+		},
+		{
+			Description: "list tags excludes sha512 digests",
+			Manifests:   map[string]string{"foo/manifests/sha512:" + sha512String("foo"): "foo", "foo/manifests/v1": "foo"},
+			Method:      "GET",
+			URL:         "/v2/foo/tags/list",
+			Code:        http.StatusOK,
+			Want:        `{"name":"foo","tags":["v1"]}`,
 		},
 		{
 			Description: "head manifest",

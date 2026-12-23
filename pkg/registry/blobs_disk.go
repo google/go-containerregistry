@@ -44,7 +44,7 @@ func (m *diskHandler) Stat(_ context.Context, _ string, h v1.Hash) (int64, error
 	}
 	defer f.Close()
 
-	got, size, err := v1.SHA256(f)
+	got, size, err := hashReader(h.Algorithm, f)
 	if err != nil {
 		return 0, err
 	}
