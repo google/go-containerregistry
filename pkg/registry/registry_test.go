@@ -184,6 +184,16 @@ func TestCalls(t *testing.T) {
 			Want:          "oo",
 		},
 		{
+			Description:   "GET blob range case-insensitive unit",
+			Digests:       map[string]string{"sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae": "foo"},
+			Method:        "GET",
+			URL:           "/v2/foo/blobs/sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+			RequestHeader: map[string]string{"Range": "Bytes=1-"},
+			Code:          http.StatusPartialContent,
+			Header:        map[string]string{"Content-Length": "2", "Content-Range": "bytes 1-2/3"},
+			Want:          "oo",
+		},
+		{
 			Description:   "GET blob suffix range",
 			Digests:       map[string]string{"sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae": "foo"},
 			Method:        "GET",

@@ -174,9 +174,9 @@ type blobs struct {
 // parseByteRange parses a single RFC 9110 §14.1.2 byte range specifier against a
 // resource of the given size.
 func parseByteRange(rangeHeader string, size int64) (start, end int64, ok bool) {
-	spec, found := strings.CutPrefix(rangeHeader, "bytes=")
+	unit, spec, found := strings.Cut(rangeHeader, "=")
 	startStr, endStr, hasDash := strings.Cut(strings.TrimSpace(spec), "-")
-	if !found || !hasDash || size <= 0 {
+	if !found || !strings.EqualFold(unit, "bytes") || !hasDash || size <= 0 {
 		return 0, 0, false
 	}
 	startStr, endStr = strings.TrimSpace(startStr), strings.TrimSpace(endStr)
