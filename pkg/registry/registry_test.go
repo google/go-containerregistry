@@ -652,3 +652,47 @@ func TestCalls(t *testing.T) {
 		t.Run(tc.Description+" - custom log", testf)
 	}
 }
+
+func TestManifestPutTagQueryParam(t *testing.T) {
+	h := registry.New()
+	body := `{"schemaVersion":2}`
+	digest := "sha256:" + sha256String(body)
+
+	// Duplicate ?tag= values are deduplicated in OCI-Tag.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/v2/foo/manifests/"+digest+"?tag=v1&tag=latest&tag=v1", strings.NewReader(body)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("PUT with ?tag=: got %d, want %d", rec.Code, http.StatusCreated)
+	}
+	if got := strings.Join(rec.Header().Values("OCI-Tag"), ","); got != "v1,latest" {
+		t.Fatalf("OCI-Tag header: got %q, want %q", got, "v1,latest")
+	}
+
+	// Invalid tags (including digest-like strings) are rejected with 400.
+	for _, bad := range []string{"", ".bad", "sha256:" + sha256String("other")} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/v2/foo/manifests/"+digest+"?tag="+url.QueryEscape(bad), strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("PUT with invalid ?tag=%q: got %d, want %d", bad, rec.Code, http.StatusBadRequest)
+		}
+	}
+
+	// ?tag= is ignored on by-tag PUTs.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/v2/foo/manifests/v2?tag=ignored", strings.NewReader(body)))
+	if rec.Code != http.StatusCreated || len(rec.Header().Values("OCI-Tag")) != 0 {
+		t.Fatalf("by-tag PUT with ?tag=: got (%d, %v), want (%d, [])", rec.Code, rec.Header().Values("OCI-Tag"), http.StatusCreated)
+	}
+
+	for path, want := range map[string]string{
+		"/v2/foo/manifests/v1":     body,
+		"/v2/foo/manifests/latest": body,
+		"/v2/foo/tags/list":        `{"name":"foo","tags":["latest","v1","v2"]}`,
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != want {
+			t.Fatalf("GET %s: got (%d, %q), want (%d, %q)", path, rec.Code, rec.Body.String(), http.StatusOK, want)
+		}
+	}
+}

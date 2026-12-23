@@ -89,6 +89,25 @@ func isReferrers(req *http.Request) bool {
 	return elems[len(elems)-2] == "referrers"
 }
 
+// isValidTag reports whether s matches the OCI Distribution Spec tag grammar:
+// [a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}
+func isValidTag(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		if i == 0 && !alnum {
+			return false
+		}
+		if i > 0 && !alnum && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // https://github.com/opencontainers/distribution-spec/blob/master/spec.md#pulling-an-image-manifest
 // https://github.com/opencontainers/distribution-spec/blob/master/spec.md#pushing-an-image
 func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regError {
@@ -204,6 +223,24 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 			}
 		}
 
+		var extraTags []string
+		if _, err := v1.NewHash(target); err == nil {
+			seen := map[string]struct{}{}
+			for _, tag := range req.URL.Query()["tag"] {
+				if !isValidTag(tag) {
+					return &regError{
+						Status:  http.StatusBadRequest,
+						Code:    "TAG_INVALID",
+						Message: fmt.Sprintf("invalid tag %q", tag),
+					}
+				}
+				if _, dup := seen[tag]; !dup {
+					seen[tag] = struct{}{}
+					extraTags = append(extraTags, tag)
+				}
+			}
+		}
+
 		m.lock.Lock()
 		defer m.lock.Unlock()
 
@@ -215,6 +252,10 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 		// See https://docs.docker.com/engine/reference/commandline/pull/#pull-an-image-by-digest-immutable-identifier.
 		m.manifests[repo][digest] = mf
 		m.manifests[repo][target] = mf
+		for _, tag := range extraTags {
+			m.manifests[repo][tag] = mf
+			resp.Header().Add("OCI-Tag", tag)
+		}
 		resp.Header().Set("Docker-Content-Digest", digest)
 		resp.WriteHeader(http.StatusCreated)
 		return nil
