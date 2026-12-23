@@ -215,6 +215,7 @@ func (m *manifests) handle(resp http.ResponseWriter, req *http.Request) *regErro
 		// See https://docs.docker.com/engine/reference/commandline/pull/#pull-an-image-by-digest-immutable-identifier.
 		m.manifests[repo][digest] = mf
 		m.manifests[repo][target] = mf
+		resp.Header().Set("Location", fmt.Sprintf("/v2/%s/manifests/%s", repo, target))
 		resp.Header().Set("Docker-Content-Digest", digest)
 		resp.WriteHeader(http.StatusCreated)
 		return nil
