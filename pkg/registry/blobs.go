@@ -24,6 +24,7 @@ import (
 	"math/rand"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -170,6 +171,37 @@ type blobs struct {
 	log     *log.Logger
 }
 
+// parseByteRange parses a single RFC 9110 §14.1.2 byte range specifier against a
+// resource of the given size.
+func parseByteRange(rangeHeader string, size int64) (start, end int64, ok bool) {
+	spec, found := strings.CutPrefix(rangeHeader, "bytes=")
+	startStr, endStr, hasDash := strings.Cut(strings.TrimSpace(spec), "-")
+	if !found || !hasDash || size <= 0 {
+		return 0, 0, false
+	}
+	startStr, endStr = strings.TrimSpace(startStr), strings.TrimSpace(endStr)
+
+	if startStr == "" {
+		suffix, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || suffix <= 0 {
+			return 0, 0, false
+		}
+		return max(size-suffix, 0), size - 1, true
+	}
+
+	var err error
+	if start, err = strconv.ParseInt(startStr, 10, 64); err != nil || start < 0 || start >= size {
+		return 0, 0, false
+	}
+	if endStr == "" {
+		return start, size - 1, true
+	}
+	if end, err = strconv.ParseInt(endStr, 10, 64); err != nil || end < start {
+		return 0, 0, false
+	}
+	return start, min(end, size-1), true
+}
+
 func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 	elem := strings.Split(req.URL.Path, "/")
 	elem = elem[1:]
@@ -302,8 +334,9 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 		}
 
 		if rangeHeader != "" {
-			start, end := int64(0), int64(0)
-			if _, err := fmt.Sscanf(rangeHeader, "bytes=%d-%d", &start, &end); err != nil {
+			start, end, ok := parseByteRange(rangeHeader, size)
+			if !ok {
+				resp.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
 				return &regError{
 					Status:  http.StatusRequestedRangeNotSatisfiable,
 					Code:    "BLOB_UNKNOWN",
@@ -313,13 +346,6 @@ func (b *blobs) handle(resp http.ResponseWriter, req *http.Request) *regError {
 
 			n := (end + 1) - start
 			if ra, ok := r.(io.ReaderAt); ok {
-				if end+1 > size {
-					return &regError{
-						Status:  http.StatusRequestedRangeNotSatisfiable,
-						Code:    "BLOB_UNKNOWN",
-						Message: fmt.Sprintf("range end %d > %d size", end+1, size),
-					}
-				}
 				r = io.NewSectionReader(ra, start, n)
 			} else {
 				if _, err := io.CopyN(io.Discard, r, start); err != nil {
