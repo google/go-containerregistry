@@ -652,3 +652,58 @@ func TestCalls(t *testing.T) {
 		t.Run(tc.Description+" - custom log", testf)
 	}
 }
+
+func TestBlobUploadLifecycle(t *testing.T) {
+	h := registry.New()
+	do := func(method, target, body, contentRange string, want int) http.Header {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		if contentRange != "" {
+			req.Header.Set("Content-Range", contentRange)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d, want %d; body: %s", method, target, rec.Code, want, rec.Body.String())
+		}
+		return rec.Header()
+	}
+
+	// Unknown upload status and cancel return 404.
+	do(http.MethodGet, "/v2/foo/bar/blobs/uploads/nonexistent", "", "", http.StatusNotFound)
+	do(http.MethodDelete, "/v2/foo/bar/blobs/uploads/nonexistent", "", "", http.StatusNotFound)
+
+	// Start upload, verify status across out-of-order PATCH/PUT, valid PATCH, and DELETE cancel.
+	loc := do(http.MethodPost, "/v2/foo/bar/blobs/uploads/", "", "", http.StatusAccepted).Get("Location")
+	checkStatus := func(wantRange string) {
+		t.Helper()
+		hdr := do(http.MethodGet, loc, "", "", http.StatusNoContent)
+		if hdr.Get("Location") != loc || hdr.Get("Range") != wantRange {
+			t.Fatalf("GET %s: got Location=%q Range=%q, want %q %q", loc, hdr.Get("Location"), hdr.Get("Range"), loc, wantRange)
+		}
+	}
+
+	checkStatus("0-0")
+	for _, badRange := range []string{"3-5", "0--5", "0-2junk", "+0-+2"} {
+		do(http.MethodPatch, loc, "bar", badRange, http.StatusRequestedRangeNotSatisfiable)
+	}
+	checkStatus("0-0")
+	do(http.MethodPatch, loc, "foo", "0-2", http.StatusAccepted)
+	checkStatus("0-2")
+	do(http.MethodPatch, loc, "bar", "3-1", http.StatusRequestedRangeNotSatisfiable)
+	do(http.MethodPut, loc+"?digest=sha256:"+sha256String("foobarbaz"), "baz", "6-8", http.StatusRequestedRangeNotSatisfiable)
+	do(http.MethodDelete, loc, "", "", http.StatusNoContent)
+	do(http.MethodGet, loc, "", "", http.StatusNotFound)
+	do(http.MethodDelete, loc, "", "", http.StatusNotFound)
+
+	// Finalizing PUT with matching Content-Range succeeds and removes the session.
+	putLoc := do(http.MethodPost, "/v2/foo/bar/blobs/uploads/", "", "", http.StatusAccepted).Get("Location")
+	do(http.MethodPatch, putLoc, "foo", "0-2", http.StatusAccepted)
+	do(http.MethodPut, putLoc+"?digest=sha256:"+sha256String("foobar"), "bar", "3-5", http.StatusCreated)
+	do(http.MethodGet, putLoc, "", "", http.StatusNotFound)
+
+	// Streaming PATCH after POST succeeds once and rejects a second stream write.
+	streamLoc := do(http.MethodPost, "/v2/foo/bar/blobs/uploads/", "", "", http.StatusAccepted).Get("Location")
+	do(http.MethodPatch, streamLoc, "foo", "", http.StatusAccepted)
+	do(http.MethodPatch, streamLoc, "bar", "", http.StatusBadRequest)
+}
