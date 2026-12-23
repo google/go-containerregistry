@@ -82,8 +82,10 @@ func NewTag(name string, opts ...Option) (Tag, error) {
 	// Split on ":"
 	parts := strings.Split(name, tagDelim)
 	// Verify that we aren't confusing a tag for a hostname w/ port for the purposes of weak validation.
-	if len(parts) > 1 && !strings.Contains(parts[len(parts)-1], regRepoDelimiter) {
-		base = strings.Join(parts[:len(parts)-1], tagDelim)
+	// A port can only come before the first "/", so a ":" after that always starts a tag.
+	beforeLast := strings.Join(parts[:len(parts)-1], tagDelim)
+	if len(parts) > 1 && (!strings.Contains(parts[len(parts)-1], regRepoDelimiter) || strings.Contains(beforeLast, regRepoDelimiter)) {
+		base = beforeLast
 		tag = parts[len(parts)-1]
 		if tag == "" {
 			return Tag{}, newErrBadName("%s must specify a tag name after the colon", name)

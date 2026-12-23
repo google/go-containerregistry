@@ -41,6 +41,7 @@ var badTagNames = []string{
 	"gcr.io/project-id/wrong-length:white space",
 	"gcr.io/project-id/too-many-chars:thisisthetagthatneverendsitgoesonandonmyfriendsomepeoplestartedtaggingitnotknowingwhatitwasandtheyllcontinuetaggingitforeverjustbecausethisisthetagthatneverends",
 	"library/ubuntu:",
+	"library/ubuntu:with/slash",
 }
 
 func TestNewTagStrictValidation(t *testing.T) {
@@ -73,6 +74,29 @@ func TestNewTag(t *testing.T) {
 	for _, name := range badTagNames {
 		if tag, err := NewTag(name, WeakValidation); err == nil {
 			t.Errorf("`%s` should be an invalid Tag name, got Tag: %#v", name, tag)
+		}
+	}
+}
+
+func TestNewTagSlashInTag(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, tag string
+	}{
+		{"registry.example.com/private/repo-name:test/withslash", "test/withslash"},
+		{"localhost:5000/repo:test/withslash", "test/withslash"},
+		{"library/ubuntu:a/b", "a/b"},
+	} {
+		for _, opts := range [][]Option{nil, {WeakValidation}, {StrictValidation}} {
+			_, err := NewTag(tc.name, opts...)
+			if err == nil {
+				t.Errorf("NewTag(%q); expected error, got none", tc.name)
+				continue
+			}
+			if msg := err.Error(); !strings.HasPrefix(msg, "tag can only contain") || !strings.HasSuffix(msg, ": "+tc.tag) {
+				t.Errorf("NewTag(%q); error %q should be about the tag %q", tc.name, msg, tc.tag)
+			}
 		}
 	}
 }
