@@ -78,7 +78,7 @@ func NewCmdFlatten(options *[]crane.Option) *cobra.Command {
 				log.Fatalf("digesting new image: %v", err)
 			}
 
-			if _, ok := ref.(name.Digest); ok {
+			if _, ok := newRef.(name.Digest); ok {
 				newRef = repo.Digest(digest.String())
 			}
 
