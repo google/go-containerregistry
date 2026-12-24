@@ -15,9 +15,11 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/crane"
@@ -171,5 +173,44 @@ func TestFlattenIndexPreservesMediaType(t *testing.T) {
 	}
 	if len(childMf.Layers) != 1 || childMf.Layers[0].MediaType != types.OCILayer {
 		t.Errorf("child layers = %v, want 1 layer of type %q", childMf.Layers, types.OCILayer)
+	}
+}
+
+func TestFlattenDigestWithTag(t *testing.T) {
+	s := httptest.NewServer(registry.New())
+	defer s.Close()
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := fmt.Sprintf("%s/test/flatten-tag", u.Host)
+
+	img, err := random.Image(1024, 2)
+	if err != nil {
+		t.Fatalf("random.Image: %v", err)
+	}
+	digest, err := img.Digest()
+	if err != nil {
+		t.Fatalf("Digest: %v", err)
+	}
+	src, dst := repo+"@"+digest.String(), repo+":flat"
+	if err := crane.Push(img, src); err != nil {
+		t.Fatalf("crane.Push: %v", err)
+	}
+
+	var out bytes.Buffer
+	root := New("crane", "", nil)
+	root.SetOut(&out)
+	root.SetArgs([]string{"flatten", src, "--tag", dst})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("crane flatten: %v", err)
+	}
+
+	got, err := crane.Digest(dst)
+	if err != nil {
+		t.Fatalf("crane.Digest(%s): %v", dst, err)
+	}
+	if want := strings.TrimSpace(out.String()); repo+"@"+got != want {
+		t.Errorf("%s = %s, want %s", dst, repo+"@"+got, want)
 	}
 }
