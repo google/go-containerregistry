@@ -586,6 +586,11 @@ func materializeLayerTime(layer v1.Layer, t time.Time, opts ...tarball.LayerOpti
 			return nil, fmt.Errorf("reading layer: %w", err)
 		}
 
+		header.Name = path.Clean(header.Name)
+		if unsafeArchivePath(header.Name) {
+			return nil, fmt.Errorf("unsafe tar path %q", header.Name)
+		}
+
 		header.ModTime = t
 
 		//PAX and GNU Format support additional timestamps in the header
