@@ -67,7 +67,7 @@ func Rebase(orig, oldBase, newBase v1.Image) (v1.Image, error) {
 
 	// Stitch together an image that contains:
 	// - original image's config
-	// - new base image's os/arch properties
+	// - new base image's os/arch/variant properties
 	// - new base image's layers + top of original image's layers
 	// - new base image's history + top of original image's history
 	rebasedImage, err := Config(empty.Image, *origConfig.Config.DeepCopy())
@@ -84,6 +84,8 @@ func Rebase(orig, oldBase, newBase v1.Image) (v1.Image, error) {
 	rebasedConfig.Architecture = newConfig.Architecture
 	rebasedConfig.OS = newConfig.OS
 	rebasedConfig.OSVersion = newConfig.OSVersion
+	rebasedConfig.Variant = newConfig.Variant
+	rebasedConfig.OSFeatures = newConfig.OSFeatures
 
 	// Apply config properties to rebased.
 	rebasedImage, err = ConfigFile(rebasedImage, rebasedConfig)
