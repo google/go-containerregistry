@@ -71,6 +71,11 @@ func Windows(layer v1.Layer) (v1.Layer, error) {
 			return nil, fmt.Errorf("reading layer: %w", err)
 		}
 
+		header.Name = path.Clean(header.Name)
+		if unsafeArchivePath(header.Name) {
+			return nil, fmt.Errorf("unsafe tar path %q", header.Name)
+		}
+
 		if strings.HasPrefix(header.Name, "Files/") {
 			return nil, fmt.Errorf("file path %q already suitable for Windows", header.Name)
 		}
@@ -111,4 +116,21 @@ func Windows(layer v1.Layer) (v1.Layer, error) {
 	}
 
 	return layer, nil
+}
+
+func unsafeArchivePath(name string) bool {
+	clean := path.Clean(strings.ReplaceAll(name, "\\", "/"))
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return true
+	}
+	if strings.HasPrefix(name, "\\") {
+		return true
+	}
+	return hasWindowsDrivePrefix(clean)
+}
+
+func hasWindowsDrivePrefix(name string) bool {
+	return len(name) >= 2 &&
+		(('A' <= name[0] && name[0] <= 'Z') || ('a' <= name[0] && name[0] <= 'z')) &&
+		name[1] == ':'
 }
