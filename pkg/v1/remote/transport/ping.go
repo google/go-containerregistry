@@ -59,7 +59,9 @@ func Ping(ctx context.Context, reg name.Registry, t http.RoundTripper) (*Challen
 }
 
 func pingSingle(ctx context.Context, reg name.Registry, t http.RoundTripper, scheme string) (*Challenge, error) {
-	client := http.Client{Transport: t}
+	// Apply the same redirect check as token requests, so a registry cannot
+	// bounce the ping to an internal or link-local address.
+	client := http.Client{Transport: t, CheckRedirect: realmRedirectCheck(reg.RegistryStr(), reg.Scheme() == "http")}
 	url := fmt.Sprintf("%s://%s/v2/", scheme, reg.RegistryStr())
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {

@@ -250,3 +250,29 @@ func mustInsecureRegistry(r string) name.Registry {
 	}
 	return reg
 }
+
+func TestPingRefusesRedirectToPrivateAddress(t *testing.T) {
+	var hits atomic.Int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	defer internal.Close()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, internal.URL+"/internal", http.StatusFound)
+	}))
+	defer server.Close()
+
+	// Serve the registry as "localhost:<port>" so the redirect target
+	// (127.0.0.1:<other port>) is a different host.
+	reg, err := name.NewRegistry("localhost:" + strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ping(context.Background(), reg, http.DefaultTransport); err == nil {
+		t.Error("Ping() = nil error, want redirect to a private address refused")
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("internal server got %d requests, want 0", n)
+	}
+}
