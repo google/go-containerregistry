@@ -15,8 +15,16 @@
 package layout
 
 import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"io"
 	"path/filepath"
 	"testing"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
 var (
@@ -44,6 +52,57 @@ func TestGcIndex(t *testing.T) {
 	}
 	if removed[0].String() != gcIndexBlobHash {
 		t.Fatalf("wrong blob is gc-ed: expected '%s', got '%s'", gcIndexBlobHash, removed[0].String())
+	}
+}
+
+func TestGcSHA512Descriptors(t *testing.T) {
+	lp, err := Write(t.TempDir(), empty.Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeBlob := func(mt types.MediaType, value any) v1.Descriptor {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := v1.Hasher("sha512")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Write(raw)
+		digest := v1.Hash{Algorithm: "sha512", Hex: hex.EncodeToString(h.Sum(nil))}
+		if err := lp.WriteBlob(digest, io.NopCloser(bytes.NewReader(raw))); err != nil {
+			t.Fatal(err)
+		}
+		return v1.Descriptor{MediaType: mt, Digest: digest, Size: int64(len(raw))}
+	}
+
+	config := writeBlob(types.OCIConfigJSON, v1.ConfigFile{
+		Architecture: "amd64",
+		OS:           "linux",
+		RootFS:       v1.RootFS{Type: "layers", DiffIDs: []v1.Hash{}},
+	})
+	image := writeBlob(types.OCIManifestSchema1, v1.Manifest{
+		SchemaVersion: 2,
+		Config:        config,
+		Layers:        []v1.Descriptor{},
+	})
+	index := writeBlob(types.OCIImageIndex, v1.IndexManifest{
+		SchemaVersion: 2,
+		Manifests:     []v1.Descriptor{image},
+	})
+	if err := lp.AppendDescriptor(index); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := lp.GarbageCollect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 0 {
+		t.Errorf("GarbageCollect() = %v, want no unreferenced blobs", removed)
 	}
 }
 
