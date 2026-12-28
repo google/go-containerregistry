@@ -34,7 +34,11 @@ func (l Path) GarbageCollect() ([]v1.Hash, error) {
 	if err != nil {
 		return nil, err
 	}
-	blobsToKeep := map[string]bool{}
+	h, err := idx.Digest()
+	if err != nil {
+		return nil, err
+	}
+	blobsToKeep := map[string]bool{h.String(): true}
 	if err := l.garbageCollectImageIndex(idx, blobsToKeep); err != nil {
 		return nil, err
 	}
@@ -78,14 +82,10 @@ func (l Path) garbageCollectImageIndex(index v1.ImageIndex, blobsToKeep map[stri
 		return err
 	}
 
-	h, err := index.Digest()
-	if err != nil {
-		return err
-	}
-
-	blobsToKeep[h.String()] = true
-
 	for _, descriptor := range idxm.Manifests {
+		// Use the digest from the descriptor. Digest() always computes SHA-256,
+		// but blobs can be stored under another algorithm.
+		blobsToKeep[descriptor.Digest.String()] = true
 		if descriptor.MediaType.IsImage() {
 			img, err := index.Image(descriptor.Digest)
 			if err != nil {
@@ -110,28 +110,18 @@ func (l Path) garbageCollectImageIndex(index v1.ImageIndex, blobsToKeep map[stri
 }
 
 func (l Path) garbageCollectImage(image v1.Image, blobsToKeep map[string]bool) error {
-	h, err := image.Digest()
+	manifest, err := image.Manifest()
 	if err != nil {
 		return err
 	}
-	blobsToKeep[h.String()] = true
 
-	h, err = image.ConfigName()
-	if err != nil {
+	// Don't collect anything if the config can't be read.
+	if _, err := image.RawConfigFile(); err != nil {
 		return err
 	}
-	blobsToKeep[h.String()] = true
-
-	ls, err := image.Layers()
-	if err != nil {
-		return err
-	}
-	for _, l := range ls {
-		h, err := l.Digest()
-		if err != nil {
-			return err
-		}
-		blobsToKeep[h.String()] = true
+	blobsToKeep[manifest.Config.Digest.String()] = true
+	for _, layer := range manifest.Layers {
+		blobsToKeep[layer.Digest.String()] = true
 	}
 	return nil
 }
