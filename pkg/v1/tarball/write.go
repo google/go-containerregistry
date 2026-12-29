@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -99,13 +99,13 @@ func MultiRefWrite(refToImage map[name.Reference]v1.Image, w io.Writer, opts ...
 		}
 	}
 
-	imageToTags := dedupRefToImage(refToImage)
-	size, mBytes, err := getSizeAndManifest(imageToTags)
+	images := dedupRefToImage(refToImage)
+	size, mBytes, err := getSizeAndManifest(images)
 	if err != nil {
 		return sendUpdateReturn(o, err)
 	}
 
-	return writeImagesToTar(imageToTags, mBytes, size, w, o)
+	return writeImagesToTar(images, mBytes, size, w, o)
 }
 
 // sendUpdateReturn return the passed in error message, also sending on update channel, if it exists
@@ -127,7 +127,7 @@ func sendProgressWriterReturn(pw *progressWriter, err error) error {
 }
 
 // writeImagesToTar writes the images to the tarball
-func writeImagesToTar(imageToTags map[v1.Image][]string, m []byte, size int64, w io.Writer, o *writeOptions) (err error) {
+func writeImagesToTar(images []taggedImage, m []byte, size int64, w io.Writer, o *writeOptions) (err error) {
 	if w == nil {
 		return sendUpdateReturn(o, errors.New("must pass valid writer"))
 	}
@@ -151,7 +151,8 @@ func writeImagesToTar(imageToTags map[v1.Image][]string, m []byte, size int64, w
 
 	seenLayerDigests := make(map[string]struct{})
 
-	for img := range imageToTags {
+	for _, entry := range images {
+		img := entry.img
 		// Write the config.
 		cfgName, err := img.ConfigName()
 		if err != nil {
@@ -211,12 +212,13 @@ func writeImagesToTar(imageToTags map[v1.Image][]string, m []byte, size int64, w
 }
 
 // calculateManifest calculates the manifest and optionally the size of the tar file
-func calculateManifest(imageToTags map[v1.Image][]string) (m Manifest, err error) {
-	if len(imageToTags) == 0 {
+func calculateManifest(images []taggedImage) (m Manifest, err error) {
+	if len(images) == 0 {
 		return nil, errors.New("set of images is empty")
 	}
 
-	for img, tags := range imageToTags {
+	for _, entry := range images {
+		img, tags := entry.img, entry.tags
 		cfgName, err := img.ConfigName()
 		if err != nil {
 			return nil, err
@@ -269,24 +271,18 @@ func calculateManifest(imageToTags map[v1.Image][]string) (m Manifest, err error
 			LayerSources: layerSources,
 		})
 	}
-	// sort by name of the repotags so it is consistent. Alternatively, we could sort by hash of the
-	// descriptor, but that would make it hard for humans to process
-	sort.Slice(m, func(i, j int) bool {
-		return strings.Join(m[i].RepoTags, ",") < strings.Join(m[j].RepoTags, ",")
-	})
-
 	return m, nil
 }
 
 // CalculateSize calculates the expected complete size of the output tar file
 func CalculateSize(refToImage map[name.Reference]v1.Image) (size int64, err error) {
-	imageToTags := dedupRefToImage(refToImage)
-	size, _, err = getSizeAndManifest(imageToTags)
+	images := dedupRefToImage(refToImage)
+	size, _, err = getSizeAndManifest(images)
 	return size, err
 }
 
-func getSizeAndManifest(imageToTags map[v1.Image][]string) (int64, []byte, error) {
-	m, err := calculateManifest(imageToTags)
+func getSizeAndManifest(images []taggedImage) (int64, []byte, error) {
+	m, err := calculateManifest(images)
 	if err != nil {
 		return 0, nil, fmt.Errorf("unable to calculate manifest: %w", err)
 	}
@@ -295,7 +291,7 @@ func getSizeAndManifest(imageToTags map[v1.Image][]string) (int64, []byte, error
 		return 0, nil, fmt.Errorf("could not marshall manifest to bytes: %w", err)
 	}
 
-	size, err := calculateTarballSize(imageToTags, mBytes)
+	size, err := calculateTarballSize(images, mBytes)
 	if err != nil {
 		return 0, nil, fmt.Errorf("error calculating tarball size: %w", err)
 	}
@@ -303,12 +299,12 @@ func getSizeAndManifest(imageToTags map[v1.Image][]string) (int64, []byte, error
 }
 
 // calculateTarballSize calculates the size of the tar file
-func calculateTarballSize(imageToTags map[v1.Image][]string, mBytes []byte) (size int64, err error) {
+func calculateTarballSize(images []taggedImage, mBytes []byte) (size int64, err error) {
 	seenLayerDigests := make(map[string]struct{})
-	for img, name := range imageToTags {
-		manifest, err := img.Manifest()
+	for _, entry := range images {
+		manifest, err := entry.img.Manifest()
 		if err != nil {
-			return size, fmt.Errorf("unable to get manifest for img %s: %w", name, err)
+			return size, fmt.Errorf("unable to get manifest for img %s: %w", entry.tags, err)
 		}
 		size += calculateSingleFileInTarSize(manifest.Config.Size)
 		for _, l := range manifest.Layers {
@@ -328,14 +324,31 @@ func calculateTarballSize(imageToTags map[v1.Image][]string, mBytes []byte) (siz
 	return size, nil
 }
 
-func dedupRefToImage(refToImage map[name.Reference]v1.Image) map[v1.Image][]string {
-	imageToTags := make(map[v1.Image][]string)
+type taggedImage struct {
+	img      v1.Image
+	tags     []string
+	firstRef string
+}
 
+// Group references once, in a stable order shared by manifest.json and the
+// archive entries. Digest-only images have no tags, so break ties by reference.
+func dedupRefToImage(refToImage map[name.Reference]v1.Image) []taggedImage {
+	images := make([]taggedImage, 0, len(refToImage))
+	indices := make(map[v1.Image]int)
 	for ref, img := range refToImage {
+		var key string
+		if ref != nil {
+			key = ref.String()
+		}
+		i, ok := indices[img]
+		if !ok {
+			i = len(images)
+			indices[img] = i
+			images = append(images, taggedImage{img: img, firstRef: key})
+		}
+		entry := &images[i]
+		entry.firstRef = min(entry.firstRef, key)
 		if tag, ok := ref.(name.Tag); ok {
-			if tags, ok := imageToTags[img]; !ok || tags == nil {
-				imageToTags[img] = []string{}
-			}
 			// Docker cannot load tarballs without an explicit tag:
 			// https://github.com/google/go-containerregistry/issues/890
 			//
@@ -348,13 +361,19 @@ func dedupRefToImage(refToImage map[name.Reference]v1.Image) map[v1.Image][]stri
 			if tag.Identifier() == name.DefaultTag && !strings.HasSuffix(ts, ":"+name.DefaultTag) {
 				ts = fmt.Sprintf("%s:%s", ts, name.DefaultTag)
 			}
-			imageToTags[img] = append(imageToTags[img], ts)
-		} else if _, ok := imageToTags[img]; !ok {
-			imageToTags[img] = nil
+			entry.tags = append(entry.tags, ts)
 		}
 	}
-
-	return imageToTags
+	for _, entry := range images {
+		slices.Sort(entry.tags)
+	}
+	slices.SortFunc(images, func(a, b taggedImage) int {
+		if c := slices.Compare(a.tags, b.tags); c != 0 {
+			return c
+		}
+		return strings.Compare(a.firstRef, b.firstRef)
+	})
+	return images
 }
 
 // configFileName is the archive entry for an image config blob.
@@ -407,8 +426,8 @@ func writeLayer(tf *tar.Writer, name string, l v1.Layer) error {
 // ComputeManifest get the manifest.json that will be written to the tarball
 // for multiple references
 func ComputeManifest(refToImage map[name.Reference]v1.Image) (Manifest, error) {
-	imageToTags := dedupRefToImage(refToImage)
-	return calculateManifest(imageToTags)
+	images := dedupRefToImage(refToImage)
+	return calculateManifest(images)
 }
 
 // WriteOption a function option to pass to Write()
