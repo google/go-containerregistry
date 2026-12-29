@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -435,5 +436,81 @@ func TestGetNextPageURL_SSRF(t *testing.T) {
 	_, err := getNextPageURL(malicious, repo)
 	if err == nil {
 		t.Error("getNextPageURL should reject Link header pointing to cloud metadata endpoint")
+	}
+}
+
+func TestListRedirectSSRF(t *testing.T) {
+	victimHit := make(chan struct{}, 1)
+	victimLn, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	victim := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		victimHit <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	})}
+	go victim.Serve(victimLn) //nolint:errcheck
+	t.Cleanup(func() { victim.Close() })
+
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/ubuntu/tags/list":
+			http.Redirect(w, r, "http://"+victimLn.Addr().String()+"/latest/meta-data/", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(registry.Close)
+
+	u, err := url.Parse(registry.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := name.NewRepository(u.Host+"/ubuntu", name.WeakValidation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := List(repo, WithAuth(authn.Anonymous)); err == nil || !strings.Contains(err.Error(), "SSRF protection") {
+		t.Fatalf("List() error = %v; want SSRF protection error", err)
+	}
+	select {
+	case <-victimHit:
+		t.Fatal("redirect to ::1 victim was followed")
+	default:
+	}
+
+	// Same-host redirects are still allowed.
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/ubuntu/tags/list":
+			if r.URL.Query().Get("redirected") != "1" {
+				http.Redirect(w, r, "/v2/ubuntu/tags/list?redirected=1", http.StatusFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"child":[],"manifest":{},"tags":["bar","foo"]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(control.Close)
+	cu, err := url.Parse(control.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlRepo, err := name.NewRepository(cu.Host+"/ubuntu", name.WeakValidation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags, err := List(controlRepo, WithAuth(authn.Anonymous))
+	if err != nil {
+		t.Fatalf("List() same-host redirect: %v", err)
+	}
+	if got, want := tags.Tags, []string{"bar", "foo"}; !cmp.Equal(got, want) {
+		t.Errorf("List() tags = %v; want %v", got, want)
 	}
 }
