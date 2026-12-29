@@ -15,6 +15,8 @@
 package ipaddr
 
 import (
+	"fmt"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -79,4 +81,28 @@ func parseLegacyIPv4(host string) (netip.Addr, bool) {
 		b[i] = byte(v >> (8 * (3 - i)))
 	}
 	return netip.AddrFrom4(b), true
+}
+
+// CheckRedirect blocks a redirect from a public host to a private or
+// link-local IP literal, so a registry cannot bounce a client into the
+// internal network (SSRF). Same-host redirects and redirects to other
+// public hosts are allowed, as are redirects from a private host (local
+// development registries). DNS names are not resolved; only IP literals
+// are checked.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	origHost := via[0].URL.Hostname()
+	newHost := req.URL.Hostname()
+	if strings.EqualFold(origHost, newHost) {
+		return nil
+	}
+	if IsPrivateOrLinkLocal(origHost) {
+		return nil
+	}
+	if IsPrivateOrLinkLocal(newHost) {
+		return fmt.Errorf("refusing redirect from %q to private/link-local address %q", origHost, newHost)
+	}
+	return nil
 }
