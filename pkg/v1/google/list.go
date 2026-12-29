@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-containerregistry/internal/ipaddr"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/logs"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -83,7 +84,7 @@ func newLister(repo name.Repository, options ...Option) (*lister, error) {
 		return nil, err
 	}
 
-	l.client = &http.Client{Transport: tr}
+	l.client = &http.Client{Transport: tr, CheckRedirect: ipaddr.CheckRedirect}
 
 	return l, nil
 }
