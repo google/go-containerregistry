@@ -82,7 +82,7 @@ func makeFetcher(ctx context.Context, target resource, o *options) (*fetcher, er
 }
 
 var checkRedirectSSRF = ipaddr.CheckRedirect
-	
+
 func (f *fetcher) Do(req *http.Request) (*http.Response, error) {
 	return f.client.Do(req)
 }
