@@ -872,3 +872,41 @@ func TestImageFromFS_Roundtrip(t *testing.T) {
 		t.Errorf("compare.Images(nil): %v", err)
 	}
 }
+
+func TestMultiRefWriteStableOrder(t *testing.T) {
+	refs := map[name.Reference]v1.Image{
+		name.MustParseReference("example.com/app:stable"): empty.Image,
+		name.MustParseReference("example.com/app:dev"):    empty.Image,
+		name.MustParseReference("example.com/app:latest"): empty.Image,
+	}
+	// Digest-only images have no tags to sort by.
+	for range 2 {
+		img, err := random.Image(128, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := img.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := name.NewDigest("example.com/app@" + digest.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs[ref] = img
+	}
+
+	var first bytes.Buffer
+	if err := tarball.MultiRefWrite(refs, &first); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		var next bytes.Buffer
+		if err := tarball.MultiRefWrite(refs, &next); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(first.Bytes(), next.Bytes()) {
+			t.Fatal("writing the same images and references produced different tarballs")
+		}
+	}
+}
