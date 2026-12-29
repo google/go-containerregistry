@@ -445,7 +445,7 @@ func TestListRedirectSSRF(t *testing.T) {
 	if err != nil {
 		t.Skipf("IPv6 loopback unavailable: %v", err)
 	}
-	victim := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	victim := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		victimHit <- struct{}{}
 		w.WriteHeader(http.StatusOK)
 	})}
