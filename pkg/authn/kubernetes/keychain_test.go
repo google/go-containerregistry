@@ -369,7 +369,42 @@ func TestAuthPathMatching(t *testing.T) {
 	testResolve(t, kc, repo(t, "fake.registry.io/nested"), authn.FromConfig(nestedAuth))
 	testResolve(t, kc, repo(t, "fake.registry.io/nested/repo"), authn.FromConfig(leafAuth))
 	testResolve(t, kc, repo(t, "fake.registry.io/nested/repo/dirt"), authn.FromConfig(leafAuth))
-	testResolve(t, kc, repo(t, "fake.registry.io/partial"), authn.FromConfig(partialAuth))
+	// A credential scoped to /par must not match sibling prefix /partial.
+	testResolve(t, kc, repo(t, "fake.registry.io/partial"), authn.FromConfig(rootAuth))
+}
+
+func TestAuthPathSegmentBoundaryAndNoSecretCarryover(t *testing.T) {
+	prodAuth := authn.AuthConfig{Username: "prod", Password: "prod"}
+	unrelated := corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "opaque-secret",
+			Namespace: "ns",
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{"key": []byte("value")},
+	}
+
+	kc, err := NewFromPullSecrets(context.Background(), []corev1.Secret{
+		*dockerConfigJSONSecretType.Create(t, "ns", "secret-prod", "gcr.io/prod", prodAuth),
+		unrelated,
+	})
+	if err != nil {
+		t.Fatalf("NewFromPullSecrets() = %v", err)
+	}
+
+	// Exact path and sub-paths match; sibling prefix must fall back to Anonymous.
+	testResolve(t, kc, repo(t, "gcr.io/prod"), authn.FromConfig(prodAuth))
+	testResolve(t, kc, repo(t, "gcr.io/prod/app"), authn.FromConfig(prodAuth))
+	testResolve(t, kc, repo(t, "gcr.io/prod-untrusted/app"), authn.Anonymous)
+
+	// Unrelated secret must not cause previous cfg.Auths to be re-appended.
+	kr, ok := kc.(*keyring)
+	if !ok {
+		t.Fatalf("expected *keyring, got %T", kc)
+	}
+	if got := len(kr.creds["gcr.io/prod"]); got != 1 {
+		t.Errorf("expected 1 credential entry for gcr.io/prod, got %d", got)
+	}
 }
 
 func TestAuthHostNameVariations(t *testing.T) {

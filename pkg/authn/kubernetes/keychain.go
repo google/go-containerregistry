@@ -173,10 +173,9 @@ func NewFromPullSecrets(ctx context.Context, secrets []corev1.Secret) (authn.Key
 		creds: make(map[string][]authn.AuthConfig),
 	}
 
-	var cfg dockerConfigJSON
-
 	// From: https://github.com/kubernetes/kubernetes/blob/0dcafb1f37ee522be3c045753623138e5b907001/pkg/credentialprovider/keyring.go
 	for _, secret := range secrets {
+		var cfg dockerConfigJSON
 		if b, exists := secret.Data[corev1.DockerConfigJsonKey]; secret.Type == corev1.SecretTypeDockerConfigJson && exists && len(b) > 0 {
 			if err := json.Unmarshal(b, &cfg); err != nil {
 				return nil, err
@@ -310,9 +309,12 @@ func urlsMatch(globURL *url.URL, targetURL *url.URL) (bool, error) {
 		// host name does not have the same number of parts
 		return false, nil
 	}
-	if !strings.HasPrefix(targetURL.Path, globURL.Path) {
-		// the path of the credential must be a prefix
-		return false, nil
+	if globURL.Path != "" {
+		cleanGlob := strings.TrimSuffix(globURL.Path, "/")
+		if cleanGlob != "" && targetURL.Path != cleanGlob && !strings.HasPrefix(targetURL.Path, cleanGlob+"/") {
+			// the path of the credential must match on a path-segment boundary
+			return false, nil
+		}
 	}
 	for k, globURLPart := range globURLParts {
 		targetURLPart := targetURLParts[k]
