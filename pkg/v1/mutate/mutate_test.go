@@ -828,6 +828,16 @@ func TestExtractSymlinkFiltering(t *testing.T) {
 		{name: "etc/foo", typeflag: tar.TypeSymlink, linkname: "../../../tmp/evil"},
 		// Unsafe with Windows separators: resolves outside rootfs.
 		{name: "etc/win-escape", typeflag: tar.TypeSymlink, linkname: `..\..\tmp\evil`},
+		// Unsafe with leading '/' member name: must not clamp traversal at '/'.
+		{name: "/escape", typeflag: tar.TypeSymlink, linkname: "../../../../etc/passwd"},
+		{name: "/a/b/escape", typeflag: tar.TypeSymlink, linkname: "../../../../etc/passwd"},
+		{name: "/win-abs-escape", typeflag: tar.TypeSymlink, linkname: `..\..\..\..\tmp\target`},
+		// Safe relative symlink with leading '/' member name: stays inside rootfs.
+		{name: "/a/b/link", typeflag: tar.TypeSymlink, linkname: "../sibling"},
+		// Absolute target with leading '/' member name: preserved (see #2238).
+		{name: "/abs-link", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"},
+		// Safe relative symlink whose target filename starts with "..".
+		{name: "app/dotdot-file", typeflag: tar.TypeSymlink, linkname: "..foo"},
 	}
 	for _, e := range entries {
 		if err := tw.WriteHeader(&tar.Header{
@@ -867,13 +877,13 @@ func TestExtractSymlinkFiltering(t *testing.T) {
 	}
 
 	// These symlinks must be preserved: safe relative ones and absolute ones.
-	for _, name := range []string{"usr/local/bin/ld.so", "usr/local/lib/containers/app/var/lock", "app/bin/win-rel", "usr/local/bin/abs-link"} {
+	for _, name := range []string{"usr/local/bin/ld.so", "usr/local/lib/containers/app/var/lock", "app/bin/win-rel", "usr/local/bin/abs-link", "/a/b/link", "/abs-link", "app/dotdot-file"} {
 		if _, ok := extracted[name]; !ok {
 			t.Errorf("symlink %q was incorrectly dropped", name)
 		}
 	}
 	// Relative targets that escape the rootfs must be filtered out.
-	for _, name := range []string{"etc/foo", "etc/win-escape"} {
+	for _, name := range []string{"etc/foo", "etc/win-escape", "/escape", "/a/b/escape", "/win-abs-escape"} {
 		if target, ok := extracted[name]; ok {
 			t.Errorf("unsafe symlink %q -> %q was not dropped", name, target)
 		}
