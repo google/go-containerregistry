@@ -454,8 +454,9 @@ func unsafeRelativeLink(name, linkname string) bool {
 	if hasWindowsDrivePrefix(clean) {
 		return true
 	}
-	resolved := path.Clean(path.Join(path.Dir(name), clean)) //nolint:gosec // G305: path is only used for validation, not file I/O
-	return strings.HasPrefix(resolved, "..")
+	relName := strings.TrimLeft(cleanArchivePath(name), "/")
+	resolved := path.Clean(path.Join(path.Dir(relName), clean)) //nolint:gosec // G305: path is only used for validation, not file I/O
+	return resolved == ".." || strings.HasPrefix(resolved, "../")
 }
 
 func cleanArchivePath(name string) string {
