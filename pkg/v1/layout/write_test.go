@@ -20,6 +20,9 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -56,6 +59,130 @@ func TestWrite(t *testing.T) {
 	if err := validate.Index(written); err != nil {
 		t.Fatalf("validate.Index() = %v", err)
 	}
+}
+
+func TestWriteDoesNotEscapeLayout(t *testing.T) {
+	payload := []byte("blob payload")
+	hash, _, err := v1.SHA256(bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("metadata", func(t *testing.T) {
+		tmp := t.TempDir()
+		root := filepath.Join(tmp, "layout")
+		victim := filepath.Join(tmp, "outside.txt")
+		if err := os.MkdirAll(root, os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(victim, []byte("unchanged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(root, "oci-layout")); err != nil {
+			t.Fatal(err)
+		}
+
+		err := Path(root).WriteFile("oci-layout", []byte("changed"), 0o600)
+		contents, readErr := os.ReadFile(victim)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err == nil || string(contents) != "unchanged" {
+			t.Fatalf("WriteFile followed metadata symlink: err=%v, outside contents=%q", err, contents)
+		}
+	})
+
+	t.Run("blob", func(t *testing.T) {
+		tmp := t.TempDir()
+		root := filepath.Join(tmp, "layout")
+		outside := filepath.Join(tmp, "outside-blob.txt")
+		blobDir := filepath.Join(root, "blobs", hash.Algorithm)
+		if err := os.MkdirAll(blobDir, os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(blobDir, hash.Hex)); err != nil {
+			t.Fatal(err)
+		}
+
+		err := Path(root).WriteBlob(hash, io.NopCloser(bytes.NewReader(payload)))
+		_, statErr := os.Stat(outside)
+		if err == nil || !os.IsNotExist(statErr) {
+			t.Fatalf("WriteBlob followed symlink: err=%v, outside stat error=%v", err, statErr)
+		}
+	})
+
+	t.Run("blob directory", func(t *testing.T) {
+		tmp := t.TempDir()
+		root := filepath.Join(tmp, "layout")
+		outside := filepath.Join(tmp, "outside")
+		if err := os.MkdirAll(filepath.Join(root, "blobs"), os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(outside, os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, "blobs", hash.Algorithm)); err != nil {
+			t.Fatal(err)
+		}
+
+		err := Path(root).WriteBlob(hash, io.NopCloser(bytes.NewReader(payload)))
+		_, statErr := os.Stat(filepath.Join(outside, hash.Hex))
+		if err == nil || !os.IsNotExist(statErr) {
+			t.Fatalf("WriteBlob followed directory symlink: err=%v, outside stat error=%v", err, statErr)
+		}
+	})
+
+	t.Run("blob parent directory", func(t *testing.T) {
+		tmp := t.TempDir()
+		root := filepath.Join(tmp, "layout")
+		outside := filepath.Join(tmp, "outside")
+		if err := os.MkdirAll(root, os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(outside, os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, "blobs")); err != nil {
+			t.Fatal(err)
+		}
+
+		err := Path(root).WriteBlob(hash, io.NopCloser(bytes.NewReader(payload)))
+		entries, readErr := os.ReadDir(outside)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err == nil || len(entries) != 0 {
+			t.Fatalf("WriteBlob followed parent symlink: err=%v, outside entries=%v", err, entries)
+		}
+	})
+
+	t.Run("blob junction", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("directory junctions are Windows-specific")
+		}
+		tmp := t.TempDir()
+		root := filepath.Join(tmp, "layout")
+		outside := filepath.Join(tmp, "outside")
+		if err := os.MkdirAll(root, os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(outside, os.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(root, "blobs")
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput(); err != nil {
+			t.Fatalf("creating directory junction: %v: %s", err, output)
+		}
+
+		err := Path(root).WriteBlob(hash, io.NopCloser(bytes.NewReader(payload)))
+		entries, readErr := os.ReadDir(outside)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err == nil || len(entries) != 0 {
+			t.Fatalf("WriteBlob followed directory junction: err=%v, outside entries=%v", err, entries)
+		}
+	})
 }
 
 func TestWriteErrors(t *testing.T) {
