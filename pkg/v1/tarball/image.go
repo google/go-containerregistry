@@ -24,7 +24,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"sync"
 
 	comp "github.com/google/go-containerregistry/internal/compression"
@@ -269,8 +268,11 @@ func followLinks(opener Opener, filePath string, visited map[string]bool) (fs.Fi
 		}
 		if path.Clean(hdr.Name) == path.Clean(filePath) {
 			if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
-				currentDir := filepath.Dir(filePath)
-				return followLinks(opener, path.Join(currentDir, path.Clean(hdr.Linkname)), visited)
+				linkTarget := path.Clean(hdr.Linkname)
+				if hdr.Typeflag == tar.TypeSymlink {
+					linkTarget = path.Join(path.Dir(filePath), linkTarget)
+				}
+				return followLinks(opener, linkTarget, visited)
 			}
 			needClose = false
 			return tarFile{
