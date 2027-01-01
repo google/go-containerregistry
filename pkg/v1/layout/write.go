@@ -16,6 +16,7 @@ package layout
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,11 +188,22 @@ func (l Path) RemoveDescriptors(matcher match.Matcher) error {
 // "index.json", also can be used to write other arbitrary files. Do *not* use
 // this to write blobs. Use only WriteBlob() for that.
 func (l Path) WriteFile(name string, data []byte, perm os.FileMode) error {
-	if err := os.MkdirAll(l.path(), os.ModePerm); err != nil && !os.IsExist(err) {
+	root, err := openLayoutRoot(l)
+	if err != nil {
 		return err
 	}
+	defer root.Close()
 
-	return os.WriteFile(l.path(name), data, perm)
+	return root.WriteFile(name, data, perm)
+}
+
+// openLayoutRoot returns a root that prevents file operations from escaping
+// the layout, including through symbolic links.
+func openLayoutRoot(l Path) (*os.Root, error) {
+	if err := os.MkdirAll(l.path(), os.ModePerm); err != nil && !os.IsExist(err) {
+		return nil, err
+	}
+	return os.OpenRoot(l.path())
 }
 
 // WriteBlob copies a file to the blobs/ directory in the Path from the given ReadCloser at
@@ -206,21 +218,39 @@ func (l Path) writeBlob(hash v1.Hash, size int64, rc io.ReadCloser, renamer func
 		panic("writeBlob called an invalid hash and no renamer")
 	}
 
-	dir := l.path("blobs", hash.Algorithm)
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil && !os.IsExist(err) {
+	root, err := openLayoutRoot(l)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	dir := filepath.Join("blobs", hash.Algorithm)
+	if err := root.MkdirAll(dir, os.ModePerm); err != nil && !os.IsExist(err) {
 		return err
 	}
 
 	// Check if blob already exists and is the correct size
 	file := filepath.Join(dir, hash.Hex)
-	if s, err := os.Stat(file); err == nil && !s.IsDir() && (s.Size() == size || size == -1) {
-		return nil
+	if s, err := root.Lstat(file); err == nil {
+		if s.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("layout blob %s is a symlink", hash)
+		}
+		if !s.IsDir() && (s.Size() == size || size == -1) {
+			return nil
+		}
 	}
 
-	// If a renamer func was provided write to a temporary file
-	open := func() (*os.File, error) { return os.Create(file) }
+	writePath := file
+	open := func() (*os.File, error) {
+		return root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
+	}
 	if renamer != nil {
-		open = func() (*os.File, error) { return os.CreateTemp(dir, hash.Hex) }
+		// If a renamer func was provided write to a temporary file.
+		open = func() (*os.File, error) {
+			w, path, err := createTempFile(root, filepath.Dir(file), hash.Hex)
+			writePath = path
+			return w, err
+		}
 	}
 	w, err := open()
 	if err != nil {
@@ -229,7 +259,7 @@ func (l Path) writeBlob(hash v1.Hash, size int64, rc io.ReadCloser, renamer func
 	if renamer != nil {
 		// Delete temp file if an error is encountered before renaming
 		defer func() {
-			if err := os.Remove(w.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := root.Remove(writePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				logs.Warn.Printf("error removing temporary file after encountering an error while writing blob: %v", err)
 			}
 		}()
@@ -263,13 +293,29 @@ func (l Path) writeBlob(hash v1.Hash, size int64, rc io.ReadCloser, renamer func
 		return fmt.Errorf("error getting final digest of layer: %w", err)
 	}
 
-	renamePath := l.path("blobs", finalHash.Algorithm, finalHash.Hex)
+	renamePath := filepath.Join("blobs", finalHash.Algorithm, finalHash.Hex)
 
 	if runtime.GOOS == "windows" {
 		renameMutex.Lock()
 		defer renameMutex.Unlock()
 	}
-	return os.Rename(w.Name(), renamePath)
+	return root.Rename(writePath, renamePath)
+}
+
+// createTempFile creates a unique temporary file beneath the layout root.
+func createTempFile(root *os.Root, dir, prefix string) (*os.File, string, error) {
+	for {
+		var suffix [8]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, "", err
+		}
+		path := filepath.Join(dir, fmt.Sprintf("%s-%x", prefix, suffix[:]))
+		f, err := root.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return f, path, err
+	}
 }
 
 // writeLayer writes the compressed layer to a blob. Unlike WriteBlob it will
