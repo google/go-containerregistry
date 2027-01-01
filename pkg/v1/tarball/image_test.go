@@ -182,6 +182,79 @@ func TestSymlinkCycle(t *testing.T) {
 	}
 }
 
+func TestTarLinkResolution(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		typeflag byte
+		linkname string
+		wantErr  string
+	}{
+		{name: "hard link from archive root", typeflag: tar.TypeLink, linkname: "config.json"},
+		{name: "directory-relative symlink", typeflag: tar.TypeSymlink, linkname: "../config.json"},
+		{name: "hard link cycle", typeflag: tar.TypeLink, linkname: "nested/config.json", wantErr: "link cycle"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := []byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}`)
+			manifest := []byte(`[{"Config":"nested/config.json","RepoTags":["example.com/demo:latest"],"Layers":[]}]`)
+			archivePath := filepath.Join(t.TempDir(), "image.tar")
+			f, err := os.Create(archivePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tw := tar.NewWriter(f)
+			for _, entry := range []struct {
+				name     string
+				linkname string
+				typeflag byte
+				data     []byte
+			}{
+				{name: "manifest.json", typeflag: tar.TypeReg, data: manifest},
+				{name: "config.json", typeflag: tar.TypeReg, data: config},
+				{name: "nested/config.json", linkname: test.linkname, typeflag: test.typeflag},
+			} {
+				if err := tw.WriteHeader(&tar.Header{
+					Name:     entry.name,
+					Linkname: entry.linkname,
+					Typeflag: entry.typeflag,
+					Mode:     0o644,
+					Size:     int64(len(entry.data)),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if len(entry.data) != 0 {
+					if _, err := tw.Write(entry.data); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			img, err := ImageFromPath(archivePath, nil)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("ImageFromPath error = %v, want error containing %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ImageFromPath: %v", err)
+			}
+			got, err := img.RawConfigFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, config) {
+				t.Errorf("RawConfigFile = %q, want %q", got, config)
+			}
+		})
+	}
+}
+
 func TestLoadManifest(t *testing.T) {
 	manifest, err := LoadManifest(pathOpener("testdata/test_load_manifest.tar"))
 	if err != nil {
