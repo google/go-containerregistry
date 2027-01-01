@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -112,6 +113,14 @@ func checkRegistry(name string) error {
 	// url.Host == hostname[:port] == authority
 	if url, err := url.Parse("//" + name); err != nil || url.Host != name {
 		return newErrBadName("registries must be valid RFC 3986 URI authorities: %s", name)
+	}
+	// url.Parse checks that a port is numeric, but not that it is usable:
+	// "example.com:99999", "example.com:0" and "example.com:" all parse.
+	// Reject an empty or out-of-range port here instead of at dial time.
+	if _, port, err := net.SplitHostPort(name); err == nil {
+		if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+			return newErrBadName("registry port must be between 1 and 65535: %s", name)
+		}
 	}
 	return nil
 }
