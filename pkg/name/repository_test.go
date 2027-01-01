@@ -43,6 +43,11 @@ var goodWeakValidationRepositoryNames = []string{
 }
 
 var badRepositoryNames = []string{
+	"example.com/-foo",
+	"example.com/.foo",
+	"example.com/foo//bar",
+	"example.com/foo/../bar",
+	"example.com/foo/",
 	"white space",
 	"b@char/image",
 	"",

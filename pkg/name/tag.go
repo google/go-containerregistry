@@ -70,7 +70,15 @@ func (t Tag) Scope(action string) string {
 }
 
 func checkTag(name string) error {
-	return checkElement("tag", name, tagChars, 1, 128)
+	if err := checkElement("tag", name, tagChars, 1, 128); err != nil {
+		return err
+	}
+	// A tag must start with a word character: [\w][\w.-]{0,127}
+	c := name[0]
+	if !(('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || c == '_') {
+		return newErrBadName("tag must start with a word character: %s", name)
+	}
+	return nil
 }
 
 // NewTag returns a new Tag representing the given name, according to the given strictness.

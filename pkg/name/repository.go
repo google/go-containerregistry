@@ -72,7 +72,59 @@ func (r Repository) Scope(action string) string {
 }
 
 func checkRepository(repository string) error {
-	return checkElement("repository", repository, repositoryChars, 1, 255)
+	if err := checkElement("repository", repository, repositoryChars, 1, 255); err != nil {
+		return err
+	}
+	// Each path component is alpha-numeric [separator alpha-numeric]*,
+	// where a separator is ".", "_", "__" or one or more "-".
+	for _, component := range strings.Split(repository, regRepoDelimiter) {
+		if !validRepositoryComponent(component) {
+			return newErrBadName("repository name must be canonical: %s", repository)
+		}
+	}
+	return nil
+}
+
+func validRepositoryComponent(component string) bool {
+	if component == "" {
+		return false
+	}
+	i := 0
+	for i < len(component) {
+		// alpha-numeric run
+		start := i
+		for i < len(component) && isLowerAlphaNumeric(component[i]) {
+			i++
+		}
+		if i == start {
+			return false
+		}
+		if i == len(component) {
+			return true
+		}
+		// separator
+		switch component[i] {
+		case '.', '_':
+			i++
+			if i < len(component) && component[i] == '_' {
+				i++
+			}
+		case '-':
+			for i < len(component) && component[i] == '-' {
+				i++
+			}
+		default:
+			return false
+		}
+		if i == len(component) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerAlphaNumeric(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('0' <= c && c <= '9')
 }
 
 // NewRepository returns a new Repository representing the given name, according to the given strictness.
