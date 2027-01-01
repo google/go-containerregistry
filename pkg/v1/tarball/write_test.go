@@ -17,6 +17,7 @@ package tarball_test
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/google/go-containerregistry/pkg/v1/validate"
@@ -870,5 +872,35 @@ func TestImageFromFS_Roundtrip(t *testing.T) {
 	}
 	if err := compare.Images(randImage, gotImgNilTag); err != nil {
 		t.Errorf("compare.Images(nil): %v", err)
+	}
+}
+
+// sha512Layer reports a SHA-512 digest whose hex name exceeds the 100-byte tar
+// name limit, forcing a PAX extended header in the archive.
+type sha512Layer struct{ v1.Layer }
+
+func (sha512Layer) Digest() (v1.Hash, error) {
+	return v1.NewHash(fmt.Sprintf("sha512:%x", sha512.Sum512(nil)))
+}
+
+func TestCalculateSizeIncludesPAXHeader(t *testing.T) {
+	data := bytes.Repeat([]byte{0x00}, 1024)
+	img, err := mutate.AppendLayers(empty.Image, sha512Layer{static.NewLayer(data, types.OCIUncompressedLayer)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := name.MustParseReference("example.com/sha512:latest")
+
+	size, err := tarball.CalculateSize(map[name.Reference]v1.Image{ref: img})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := tarball.Write(ref, img, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if size != int64(buf.Len()) {
+		t.Fatalf("CalculateSize = %d, Write produced %d bytes", size, buf.Len())
 	}
 }

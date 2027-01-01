@@ -310,18 +310,18 @@ func calculateTarballSize(imageToTags map[v1.Image][]string, mBytes []byte) (siz
 		if err != nil {
 			return size, fmt.Errorf("unable to get manifest for img %s: %w", name, err)
 		}
-		size += calculateSingleFileInTarSize(manifest.Config.Size)
+		size += calculateTarEntrySize(configFileName(manifest.Config.Digest), manifest.Config.Size)
 		for _, l := range manifest.Layers {
 			hex := l.Digest.Hex
 			if _, ok := seenLayerDigests[hex]; ok {
 				continue
 			}
 			seenLayerDigests[hex] = struct{}{}
-			size += calculateSingleFileInTarSize(l.Size)
+			size += calculateTarEntrySize(hex+layerExtensionForMediaType(l.MediaType), l.Size)
 		}
 	}
 	// add the manifest
-	size += calculateSingleFileInTarSize(int64(len(mBytes)))
+	size += calculateTarEntrySize("manifest.json", int64(len(mBytes)))
 
 	// add the two padding blocks that indicate end of a tar file
 	size += 1024
@@ -480,8 +480,40 @@ func calculateSingleFileInTarSize(in int64) (out int64) {
 	return out
 }
 
+// calculateTarEntrySize returns the number of bytes an entry with the given
+// name and content size occupies in the archive, including the tar header and
+// any PAX extended header written for a name longer than 100 bytes. Writing a
+// real header mirrors what writeTarEntry does, so names like SHA-512 layer
+// digests, which exceed 100 bytes, are measured instead of hardcoded.
+func calculateTarEntrySize(name string, size int64) int64 {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{
+		Mode:     0644,
+		Typeflag: tar.TypeReg,
+		Size:     size,
+		Name:     name,
+	}); err != nil {
+		return calculateSingleFileInTarSize(size)
+	}
+	// drop the trailing padding only, keep the header and any PAX header
+	headerSize := int64(buf.Len())
+	padded := size
+	if remainder := padded % 512; remainder != 0 {
+		padded += 512 - remainder
+	}
+	return headerSize + padded
+}
+
 func layerExtension(l v1.Layer) string {
 	mt, _ := l.MediaType()
+	return layerExtensionForMediaType(mt)
+}
+
+// layerExtensionForMediaType returns the archive file extension for a layer
+// media type, mirroring layerExtension for callers that only hold a
+// v1.Descriptor from a manifest.
+func layerExtensionForMediaType(mt types.MediaType) string {
 	switch mt {
 	case types.OCILayerZStd:
 		return ".tar.zst"
