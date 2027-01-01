@@ -16,7 +16,6 @@ package v1
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -141,9 +140,18 @@ func stringSliceEqual(a, b []string) bool {
 
 // stringSliceEqualIgnoreOrder compares 2 string slices and returns if their contents are identical, ignoring order
 func stringSliceEqualIgnoreOrder(a, b []string) bool {
-	if a != nil && b != nil {
-		sort.Strings(a)
-		sort.Strings(b)
+	if len(a) != len(b) {
+		return false
 	}
-	return stringSliceEqual(a, b)
+	counts := make(map[string]int, len(a))
+	for _, s := range a {
+		counts[s]++
+	}
+	for _, s := range b {
+		counts[s]--
+		if counts[s] < 0 {
+			return false
+		}
+	}
+	return true
 }

@@ -233,3 +233,17 @@ func TestPlatformSatisfies(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformEqualsDoesNotMutateFeatures(t *testing.T) {
+	a := v1.Platform{OS: "linux", Features: []string{"zstd", "gzip"}, OSFeatures: []string{"b", "a"}}
+	b := v1.Platform{OS: "linux", Features: []string{"gzip", "zstd"}, OSFeatures: []string{"a", "b"}}
+	if !a.Equals(b) {
+		t.Fatal("expected platforms to be equal")
+	}
+	if a.Features[0] != "zstd" || a.OSFeatures[0] != "b" {
+		t.Errorf("Equals reordered the receiver's features: %v %v", a.Features, a.OSFeatures)
+	}
+	if b.Features[0] != "gzip" || b.OSFeatures[0] != "a" {
+		t.Errorf("Equals reordered the argument's features: %v %v", b.Features, b.OSFeatures)
+	}
+}
