@@ -37,6 +37,8 @@ var goodWeakValidationTagNames = []string{
 }
 
 var badTagNames = []string{
+	"gcr.io/project-id/image:-bad",
+	"gcr.io/project-id/image:.bad",
 	"gcr.io/project-id/bad_chars:c@n'tuse",
 	"gcr.io/project-id/wrong-length:white space",
 	"gcr.io/project-id/too-many-chars:thisisthetagthatneverendsitgoesonandonmyfriendsomepeoplestartedtaggingitnotknowingwhatitwasandtheyllcontinuetaggingitforeverjustbecausethisisthetagthatneverends",
