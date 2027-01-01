@@ -66,6 +66,9 @@ func TestPlatformString(t *testing.T) {
 	// Known bad examples.
 	for _, s := range []string{
 		"linux/amd64/v7/s9", // too many slashes
+		"linux/amd64:1.2.3:extra", // too many colons
+		"linux:",                  // empty OS version
+		"",                        // empty OS
 	} {
 		got, err := v1.ParsePlatform(s)
 		if err == nil {

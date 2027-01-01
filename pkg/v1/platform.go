@@ -55,12 +55,21 @@ func (p Platform) String() string {
 func ParsePlatform(s string) (*Platform, error) {
 	var p Platform
 	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) > 2 {
+		return nil, fmt.Errorf("too many colons in platform spec: %s", s)
+	}
 	if len(parts) == 2 {
+		if parts[1] == "" {
+			return nil, fmt.Errorf("empty OS version in platform spec: %s", s)
+		}
 		p.OSVersion = parts[1]
 	}
 	parts = strings.Split(parts[0], "/")
 	if len(parts) > 0 {
 		p.OS = parts[0]
+	}
+	if p.OS == "" {
+		return nil, fmt.Errorf("empty OS in platform spec: %s", s)
 	}
 	if len(parts) > 1 {
 		p.Architecture = parts[1]
