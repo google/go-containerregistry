@@ -35,6 +35,9 @@ var goodWeakValidationRegistryNames = []string{
 var badRegistryNames = []string{
 	"white space",
 	"gcr?com",
+	"example.com:99999",
+	"example.com:0",
+	"example.com:",
 }
 
 func TestNewRegistryStrictValidation(t *testing.T) {
